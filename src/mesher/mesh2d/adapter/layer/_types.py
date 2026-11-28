@@ -103,6 +103,9 @@ class QuadSectionPlan:
 
     Slot and corner fills are recorded separately in diagnostics and together
     in ``prepared_source`` before the previewed expansion is constructed.
+    For a constrained finite-guide region, ``front_anchors`` gives the cyclic
+    mandatory outer coordinates, and ``seams`` contains any optional dense
+    contacts. The builder partitions the interior into faces at construction.
     """
 
     sections: tuple[Section, ...]
@@ -112,6 +115,9 @@ class QuadSectionPlan:
     diagnostics: dict[str, Any]
     prepared_source: PreparedLayerSource | None = None
     tolerance: GeometryTolerance = field(default_factory=resolve_tolerance)
+    # Finite-guide regions have a shared face partition instead of cyclic
+    # LINE/corner sections. These are their mandatory front coordinates.
+    front_anchors: np.ndarray | None = None
 
     def __post_init__(self):
         object.__setattr__(self, "tolerance", resolve_tolerance(self.tolerance))

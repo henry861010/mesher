@@ -27,6 +27,7 @@ class RepairResult:
     directions: np.ndarray
     provenance: tuple[tuple[int, ...], ...]
     diagnostics: dict
+    oblique_mouth: bool
 
 
 @dataclass(frozen=True)
@@ -261,6 +262,78 @@ def _free_boundary(candidate):
     return candidate.polygon[[0, -1]]
 
 
+def _oblique_mouth(candidate, tol):
+    spans = np.abs(np.diff(_free_boundary(candidate), axis=0))
+    return bool(np.any(np.min(spans, axis=1) > tol))
+
+
+def _repair_features(data):
+    return [(kind, index, feature)
+            for kind, features in (("slot", _find_slots(data)), ("corner", _find_corners(data)))
+            for index, feature in enumerate(features)]
+
+
+def _occupied_geometry(mesh, data):
+    tol = data["tol"]
+    keys = old_edge_keys(mesh.elements, data)
+    edges = mesh.nodes[keys, :2]
+    cells = mesh.nodes[mesh.elements, :2]
+    return (keys, edges, BoxIndex(edges.min(axis=1), edges.max(axis=1), tol),
+            BoxIndex(cells.min(axis=1), cells.max(axis=1), tol))
+
+
+def _polygons_meet(first, second, tol):
+    if (np.any(first.max(axis=0) < second.min(axis=0) - tol)
+            or np.any(second.max(axis=0) < first.min(axis=0) - tol)):
+        return False
+    if (point_location(first[0], second, tol) >= 0
+            or point_location(second[0], first, tol) >= 0):
+        return True
+    return any(segment_contacts(a, b, c, d, tol)
+               for a, b in zip(first, np.roll(first, -1, axis=0))
+               for c, d in zip(second, np.roll(second, -1, axis=0)))
+
+
+def _admissible_candidate(slot, anchor, mesh, data, occupied, reserved):
+    candidate = _candidate(slot, anchor, data)
+    polygon = candidate.polygon * data["scale"] + data["origin"]
+    space = data.get("growth_space")
+    if space is not None:
+        mouth = _free_boundary(candidate) * data["scale"] + data["origin"]
+        blocker = space.repair_blocker(polygon, mouth, data["source_owner"])
+        if blocker is not None:
+            _fail("the proposed repair is blocked by a growth boundary",
+                  reason="blocked_repair", blocker=blocker, polygon=polygon.tolist())
+    for owner, other in reserved:
+        if _polygons_meet(candidate.polygon, (other - data["origin"]) / data["scale"], data["tol"]):
+            _fail("two sources propose repairs on the same area", reason="blocked_repair",
+                  blocker={"kind": "repair", "boundary_index": owner}, polygon=polygon.tolist())
+    # Includes isolated nodes, exact attachment identities and non-axis-aligned old cells.
+    _validate_empty(candidate, mesh, data, *occupied)
+    if data.get("orthogonal_repairs_only") and _oblique_mouth(candidate, data["tol"]):
+        _fail("the repair mouth cannot serve as an orthogonal contact boundary",
+              reason="blocked_repair", blocker={"kind": "contact_support",
+              "boundary_index": data["source_owner"]}, polygon=polygon.tolist())
+    return candidate
+
+
+def repair_proposals(mesh, data):
+    """World footprints of all admissible existing anchors, before constructing any cells."""
+    proposals = []
+    features = _repair_features(data)
+    if features:
+        occupied = _occupied_geometry(mesh, data)
+        for _, _, feature in features:
+            for anchor in feature.candidates:
+                try:
+                    candidate = _admissible_candidate(feature, anchor, mesh, data, occupied, ())
+                except QuadLayerError:
+                    # Staging reports the individual causes if no alternative succeeds.
+                    continue
+                proposals.append(candidate.polygon * data["scale"] + data["origin"])
+    return features, proposals
+
+
 def _validate_empty(candidate, mesh, data, edge_keys, edge_points, edge_index, cell_index):
     """A repair boundary may meet old nodes only at its two endpoint IDs."""
     tol = data["tol"]
@@ -307,16 +380,7 @@ def _check_slot_conflict(candidate, selected, tol):
             _fail("repairs consume the same original source segment",
                   reason=reason, source_edges=(candidate.slot.edges, other.slot.edges))
         second = other.polygon
-        if (np.any(first.max(axis=0) < second.min(axis=0) - tol)
-                or np.any(second.max(axis=0) < first.min(axis=0) - tol)):
-            continue
-        for a, b in zip(first, np.roll(first, -1, axis=0)):
-            for c, d in zip(second, np.roll(second, -1, axis=0)):
-                if segment_contacts(a, b, c, d, tol):
-                    _fail("repair regions intersect or touch", reason=reason,
-                          source_edges=(candidate.slot.edges, other.slot.edges))
-        if (point_location(first[0], second, tol) >= 0
-                or point_location(second[0], first, tol) >= 0):
+        if _polygons_meet(first, second, tol):
             _fail("repair regions overlap", reason=reason,
                   source_edges=(candidate.slot.edges, other.slot.edges))
 
@@ -467,7 +531,8 @@ def _validate_repair(mesh, nodes, quads, outline, data, selected, mouths, consum
     old_cell_index = BoxIndex(old_cells.min(axis=1), old_cells.max(axis=1), tol)
     _check_overlaps(cells, old_cells, new_cell_index, old_cell_index, data["numeric_tol"])
     _check_patterns(data["pattern_records"], cells, old_cells, new_cell_index, old_cell_index,
-                    new_edges, old_edges, new_edge_index, old_edge_index, tol)
+                    new_edges, old_edges, new_edge_index, old_edge_index, tol,
+                    old_checked=data.get("_old_patterns_checked", False))
     actual = sum(area(cell) for cell in cells)
     target = nodes[np.concatenate([np.asarray(chain[:-1]) for chain in outline]), :2]
     expected_area = area(data["source"]) - area(target)
@@ -478,31 +543,27 @@ def _validate_repair(mesh, nodes, quads, outline, data, selected, mouths, consum
               actual_area=actual, expected_area=expected_area)
 
 
-def repair_slots(mesh, data, *, max_added_elements=None, repair_max_element_size=None):
+def repair_slots(mesh, data, *, max_added_elements=None, repair_max_element_size=None,
+                 blocked_repairs=None, reserved_repairs=(), standalone_space=None, features=None):
     """Return a staged source, or None when no slot or corner needs repair.
 
     ``data`` is the original preparation dictionary with per-edge expansion
     distances populated.  This function never mutates ``mesh`` or ``data``.
     Both detections run once. Adaptive builders do not re-enter this phase.
     """
-    slots = _find_slots(data)
-    corners = _find_corners(data)
-    if not slots and not corners:
+    repairs = _repair_features(data) if features is None else features
+    if not repairs:
         return None
+    if standalone_space is not None:
+        data = dict(data, growth_space=standalone_space())
     from .patch import build_repair_patch
 
     tol = data["tol"]
-    edge_keys = old_edge_keys(mesh.elements, data)
-    edge_points = mesh.nodes[edge_keys, :2]
-    edge_index = BoxIndex(edge_points.min(axis=1), edge_points.max(axis=1), tol)
-    old_cells = mesh.nodes[mesh.elements, :2]
-    cell_index = BoxIndex(old_cells.min(axis=1), old_cells.max(axis=1), tol)
+    occupied = _occupied_geometry(mesh, data)
     nodes = mesh.nodes.copy()
     added, selected, mouths = [], [], []
     details = {"slot_repairs": [], "corner_repairs": []}
     added_count = 0
-    repairs = [("slot", index, slot) for index, slot in enumerate(slots)]
-    repairs.extend(("corner", index, corner) for index, corner in enumerate(corners))
     for kind, repair_index, slot in repairs:
         context = {f"{kind}_id": repair_index, "repair_kind": kind,
                    "source_edges": slot.edges}
@@ -511,10 +572,11 @@ def repair_slots(mesh, data, *, max_added_elements=None, repair_max_element_size
         for anchor in slot.candidates:
             remaining = None if max_added_elements is None else max_added_elements - added_count
             try:
-                candidate = _candidate(slot, anchor, data)
-                _validate_empty(candidate, mesh, data, edge_keys, edge_points, edge_index, cell_index)
+                candidate = _admissible_candidate(slot, anchor, mesh, data, occupied, reserved_repairs)
                 _check_slot_conflict(candidate, selected, tol)
                 options = {}
+                if data.get("min_expand_ratio"):
+                    options["min_expand_ratio"] = data["min_expand_ratio"]
                 if candidate.free_boundary is not None:
                     options["free_boundary"] = np.column_stack(
                         (candidate.free_boundary[::-1], np.zeros(len(candidate.free_boundary))))
@@ -548,7 +610,19 @@ def repair_slots(mesh, data, *, max_added_elements=None, repair_max_element_size
         if chosen is None:
             if limit_errors:
                 raise limit_errors[0]
-            if pattern_errors and len(pattern_errors) == len(errors):
+            blocked = [cause for cause in errors
+                       if cause.get("context", {}).get("reason") == "blocked_repair"]
+            other_errors = [cause for cause in errors if cause.get("context", {}).get("reason")
+                            not in {"blocked_repair", "invalid_slot_mouth", "mouth_outside_expansion"}]
+            if blocked and not other_errors:
+                obstruction = dict(**context, reason="blocked_repair",
+                                   blocker=blocked[0]["context"]["blocker"], causes=blocked)
+                if blocked_repairs is not None:
+                    blocked_repairs.append(obstruction)
+                    continue
+                _fail("the proposed repair is outside the available growth region",
+                      code=f"unmeshable_{kind}_repair", stage=f"{kind}_repair", **obstruction)
+            if pattern_errors and len(pattern_errors) == len(other_errors):
                 error = pattern_errors[0]
                 error.context.update(**context, causes=errors)
                 raise error
@@ -590,12 +664,15 @@ def repair_slots(mesh, data, *, max_added_elements=None, repair_max_element_size
         added_count += len(quads)
         selected.append(candidate)
         mouths.append(mouth)
+    if not added:
+        return None
     quads = np.vstack(added)
     try:
         outline, directions, provenance, consumed = _regroup(mesh, data, nodes, quads, selected, mouths)
         _validate_repair(mesh, nodes, quads, outline, data, selected, mouths, consumed)
     except QuadLayerError as error:
-        kind = "corner" if not slots else "slot" if not corners else "combined"
+        kinds = {kind for kind, entries in details.items() if entries}
+        kind = next(iter(kinds)).split("_")[0] if len(kinds) == 1 else "combined"
         error.context["stage"] = (f"{kind}_repair_validation" if kind != "combined"
                                   else "repair_validation")
         _repair_error_context(error, kind, {"repair_kind": kind})
@@ -603,7 +680,8 @@ def repair_slots(mesh, data, *, max_added_elements=None, repair_max_element_size
     repaired = Mesh2D(nodes, np.vstack((mesh.elements, quads)))
     diagnostics = {**details, "repair_added_nodes": len(nodes) - len(mesh.nodes),
                    "repair_added_elements": added_count}
-    return RepairResult(repaired, outline, directions, provenance, diagnostics)
+    return RepairResult(repaired, outline, directions, provenance, diagnostics,
+                        any(_oblique_mouth(candidate, tol) for candidate in selected))
 
 
 __all__ = ["RepairResult", "repair_slots"]

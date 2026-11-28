@@ -8,7 +8,8 @@ import numpy as np
 from ....tolerance import within_distance
 
 from ._geometry import BoxIndex, area, cross, intervals_cover, resolved_quad_turns, segment_relations
-from ._old_mesh import edge_membership, old_edge_keys
+from ._old_mesh import FramedBoxes, edge_membership, old_edge_keys
+from ._pattern_index import PatternFrame
 from ._patterns import covered_intervals, occupied_intervals
 from ._types import QuadLayerError, UnmeshableDirectQuadLayout
 
@@ -125,8 +126,17 @@ def _check_edge_geometry(new_keys, new_edges, old_keys, old_edges, new_index, ol
 
 
 def _check_patterns(patterns, new_cells, old_cells, new_cell_index, old_cell_index,
-                    new_edges, old_edges, new_edge_index, old_edge_index, tol):
-    for i, pattern in enumerate(patterns):
+                    new_edges, old_edges, new_edge_index, old_edge_index, tol, *, old_checked=False):
+    if not len(patterns):
+        return
+    if isinstance(patterns, PatternFrame):
+        bounds = [new_cells.min(axis=(0, 1)), new_cells.max(axis=(0, 1))]
+        if not old_checked and len(old_cells):
+            bounds.extend((old_cells.min(axis=(0, 1)), old_cells.max(axis=(0, 1))))
+        candidates = ((p.ids[0], p) for p in patterns.nearby(bounds, extra=tol))
+    else:
+        candidates = enumerate(patterns)
+    for i, pattern in candidates:
         lower, upper = pattern.bounds(tol)
         required = occupied_intervals(pattern, new_cells[new_cell_index.query(lower, upper)], tol)
         required += occupied_intervals(pattern, old_cells[old_cell_index.query(lower, upper)], tol)
@@ -243,6 +253,13 @@ def validate_patch(mesh, nodes, quads, outline, data):
             raise QuadLayerError("a represented mesh edge is below geometric resolution",
                                  code="feature_below_resolution", edge=new_keys[np.flatnonzero(short)[0]].tolist(),
                                  tolerance=data["tolerance"].absolute)
+    frame = data["pattern_records"]
+    snapshot = frame.index.old_snapshot
+    shared_snapshot = (snapshot is not None and snapshot.nodes is mesh.nodes
+                       and snapshot.elements is mesh.elements)
+    if shared_snapshot:
+        data["old_edge_keys"] = snapshot.keys
+        data["old_boundary_edge_keys"] = snapshot.boundary
     old_keys = old_edge_keys(mesh.elements, data)
     shared_keys = {tuple(map(int, key)) for key in new_keys[edge_membership(new_keys, old_keys)]}
     source_keys = {tuple(sorted(map(int, edge))) for edge in data["frozen"]}
@@ -283,16 +300,19 @@ def validate_patch(mesh, nodes, quads, outline, data):
     new_edges = nodes[new_keys, :2]
     old_edges = data["xy"][old_keys]
     new_edge_index = BoxIndex(new_edges.min(axis=1), new_edges.max(axis=1), tol)
-    old_edge_index = BoxIndex(old_edges.min(axis=1), old_edges.max(axis=1), tol)
+    old_edge_index = (FramedBoxes(snapshot.edges, frame) if shared_snapshot else
+                      BoxIndex(old_edges.min(axis=1), old_edges.max(axis=1), tol))
     _check_edge_geometry(new_keys, new_edges, old_keys, old_edges,
                          new_edge_index, old_edge_index, tol, represented)
 
     new_cell_index = BoxIndex(new_cells.min(axis=1), new_cells.max(axis=1), tol)
     old_cells = _ccw_cells(data["xy"][mesh.elements])
-    old_cell_index = BoxIndex(old_cells.min(axis=1), old_cells.max(axis=1), tol)
+    old_cell_index = (FramedBoxes(snapshot.cells, frame) if shared_snapshot else
+                      BoxIndex(old_cells.min(axis=1), old_cells.max(axis=1), tol))
     _check_overlaps(new_cells, old_cells, new_cell_index, old_cell_index, data["numeric_tol"])
     _check_patterns(data["pattern_records"], new_cells, old_cells, new_cell_index, old_cell_index,
-                    new_edges, old_edges, new_edge_index, old_edge_index, tol)
+                    new_edges, old_edges, new_edge_index, old_edge_index, tol,
+                    old_checked=data.get("_old_patterns_checked", False))
 
 
 __all__ = ["validate_patch"]

@@ -105,7 +105,7 @@ class PackageBoundaryTests(unittest.TestCase):
             "QuadLayerError", "UnmeshableDirectQuadLayout",
         }
         self.assertEqual(set(adapter.__all__), expected | {
-            "generate_full_adaptive_mesh", "FullAdaptiveMeshResult",
+            "generate_full_adaptive_mesh", "FullAdaptiveMeshResult", "FrontChain",
         })
         self.assertEqual(set(layer.__all__), expected)
         for name in expected:

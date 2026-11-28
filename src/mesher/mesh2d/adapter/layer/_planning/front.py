@@ -11,50 +11,162 @@ from .._types import QuadLayerError, UnmeshableDirectQuadLayout
 from .source import _fail, _input_loop, _simple_loop
 
 
-def _within_snap_reach(ordinates, sign, source_support, expand_size, ratio):
-    """Compare the guide midline distance to the physical expansion reach."""
-    first, last = (float(value) * sign for value in ordinates)
-    a, b = first - source_support, last - source_support
-    gap = .5 * a + .5 * b
-    reach = expand_size * ratio
-    if math.isfinite(gap) and math.isfinite(reach):
-        error = 8 * math.ulp(max(abs(a), abs(b), reach))
-        if abs(gap - reach) > error:
-            return gap < reach
-    # Roundoff can move either the midpoint or the product across the cutoff.
-    # Decide borderline (and overflowing) comparisons from the supplied floats.
-    exact_gap = (Fraction(first) + Fraction(last)) / 2 - Fraction(source_support)
-    return exact_gap <= Fraction(expand_size) * Fraction(ratio)
+def validate_min_expand_ratio(value):
+    """Return the dimensionless guide-skip threshold (zero disables skipping)."""
+    if value is None:
+        return 0.
+    if (isinstance(value, (bool, np.bool_))
+            or not isinstance(value, (int, float, np.integer, np.floating))):
+        _fail("min_expand_ratio must be a finite nonnegative number or None",
+              stage="input_validation", parameter="min_expand_ratio")
+    try:
+        value = float(value)
+    except OverflowError:
+        value = math.inf
+    if not math.isfinite(value) or value < 0:
+        _fail("min_expand_ratio must be finite and nonnegative",
+              stage="input_validation", parameter="min_expand_ratio")
+    return value
+
+
+def _guide_in_range(ordinates, origin, sign, size, ratio, *, inclusive):
+    """Compare world midline separation with a physical reach or skip threshold."""
+    first, last = (sign * (float(a) - float(b)) for a, b in zip(ordinates, origin))
+    gap = .5 * first + .5 * last
+    limit = size * ratio
+    if math.isfinite(gap) and math.isfinite(limit):
+        error = 8 * math.ulp(max(abs(first), abs(last), limit))
+        if abs(gap - limit) > error:
+            return gap < limit
+    # Resolve equality and products outside float range from the original inputs.
+    delta = sum((Fraction(float(a)) - Fraction(float(b))
+                 for a, b in zip(ordinates, origin)), Fraction())
+    distance = sign * delta
+    cutoff = 2 * Fraction(size) * Fraction(ratio)
+    return distance <= cutoff if inclusive else distance < cutoff
+
+
+def _world_side(data, edge):
+    normal = data["normals"][edge]
+    axis = int(np.argmax(np.abs(normal)))
+    sign = int(normal[axis])
+    ends = data["chains"][edge][[0, -1]] * data["scale"] + data["origin"]
+    # A near-axis chain can have its extreme support at an interior node.
+    ends[:, axis] = sign * data["world_source_supports"][edge]
+    return ends, sign
+
+
+def _search_window(data):
+    return dict(reach=max(data.get("target_reach", 0.), data["world_expand_h"] * data["ratio"]),
+                skip=data["world_h"] * data.get("min_expand_ratio", 0.))
 
 
 def _expansion_distances(data):
     """Plan supports and pattern distances before any front can collapse."""
     chains, normals = data["chains"], data["normals"]
     tol, expand_h = data["tol"], data["expand_h"]
-    supports, distances, snapped = [], [], []
+    supports, distances, snapped, bands, guide_offsets = [], [], [], [], []
+    floor_ratio = data.get("min_expand_ratio", 0.)
+    floor = floor_ratio * data["h"]
+    world_h = data["world_h"]
+    if not math.isfinite(floor) or not math.isfinite(world_h * floor_ratio):
+        _fail("minimum expansion width exceeds the coordinate range", "numeric_range_exceeded",
+              parameter="min_expand_ratio", stage="expansion")
     for edge, (chain, normal, tangent) in enumerate(zip(chains, normals, data["directions"])):
         support = float(np.max(chain @ normal))
         lo, hi = min(chain @ tangent), max(chain @ tangent)
-        nearest, pattern_id = float("inf"), None
-        for j, pattern in enumerate(data["pattern_records"]):
+        normal_axis = int(np.argmax(np.abs(normal)))
+        sign = int(normal[normal_axis])
+        candidates = []
+        local_ids = data.get("visible_pattern_ids")
+        if local_ids is not None:
+            pattern_ids = local_ids[edge]
+        elif data.get("growth_space") is not None and data["pattern_records"]:
+            ends, sign = _world_side(data, edge)
+            pattern_ids = sorted(data["growth_space"].visible_pattern_ids(
+                *ends, sign, data["pattern_records"].index, **_search_window(data)))
+        elif data["pattern_records"]:
+            ends, sign = _world_side(data, edge)
+            pattern_ids = data["pattern_records"].index.outward(
+                *ends, sign, **_search_window(data), tol=data["tolerance"].absolute)
+        else:
+            pattern_ids = ()
+        for j in pattern_ids:
+            pattern = data["pattern_records"][j]
             if normal[pattern.axis] != 0:
                 continue
             interval = sorted((pattern.lo * tangent[pattern.axis],
                                pattern.hi * tangent[pattern.axis]))
-            if interval[1] < lo - tol or interval[0] > hi + tol:
+            if local_ids is None and (interval[1] < lo - tol or interval[0] > hi + tol):
                 continue
             axis = 1 - pattern.axis
             distance = float(pattern.support * normal[axis]) - support
-            if (tol < distance < nearest and _within_snap_reach(
-                    data["world_patterns"][j, :, axis], float(normal[axis]),
-                    data["world_source_supports"][edge], data["world_expand_h"], data["ratio"])):
-                nearest, pattern_id = distance, j
-        distance = nearest if pattern_id is not None else expand_h
+            if distance > tol:
+                candidates.append((distance, j))
+        candidates.sort()
+        offsets = []
+        for offset, _ in candidates:
+            if not offsets or offset - offsets[-1] > tol:
+                offsets.append(offset)
+        guide_offsets.append(offsets)
+
+        source = sign * data["world_source_supports"][edge]
+        origin = (source, source)
+        band = []
+        pattern_id = None
+        distance = expand_h
+        for offset, j in candidates:
+            if band and offset - band[-1] <= tol:
+                continue
+            guide = data["world_patterns"][j, :, normal_axis]
+            if not _guide_in_range(guide, origin, sign, data["world_expand_h"],
+                                   data["ratio"], inclusive=True):
+                # Normalized offsets can tie across the exact world-space limit.
+                continue
+            if floor_ratio and _guide_in_range(guide, origin, sign, world_h,
+                                               floor_ratio, inclusive=False):
+                band.append(offset)
+                origin = guide
+                distance = offset + expand_h
+                continue
+            distance = offset
+            pattern_id = j
+            break
+        bands.append(band)
         supports.append(support + distance)
         distances.append(distance)
         snapped.append(pattern_id)
-    data.update(expansion=distances, snapped=snapped, supports=supports)
+    data.update(expansion=distances, snapped=snapped, supports=supports, narrow_bands=bands,
+                edge_guide_offsets=guide_offsets)
     return supports
+
+
+def _requests_contact(data, space):
+    """Check the actual local advance against visible material and model walls."""
+
+    if space.annulus_blocker(data):
+        return True
+    if not data["pattern_records"]:
+        return False
+    for edge in range(len(data["chains"])):
+        ends, sign = _world_side(data, edge)
+        reach = data["expansion"][edge]
+        spans = space.intervals(*ends, sign, data["pattern_records"].index, **_search_window(data))
+        masks = {s.pattern_ids for s in spans}
+        if len(masks) > 1:
+            # The ordinary planner moves a logical side as one straight
+            # support. Use local sweeps only if masking actually changes
+            # this step, including the origin used to divide a contact.
+            one = dict(data)
+            for key in ("chains", "directions", "normals", "world_source_supports"):
+                one[key] = data[key][edge:edge + 1]
+            for mask in masks:
+                one["visible_pattern_ids"] = [mask]
+                _expansion_distances(one)
+                if (one["expansion"][0] != reach or
+                        one["narrow_bands"][0] != data["narrow_bands"][edge]):
+                    return True
+    return False
 
 
 def _front(data):

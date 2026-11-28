@@ -10,6 +10,21 @@ from .dense_contacts import DenseLineContacts
 from .mapping import target_node_id
 
 
+def dense_runs(points, size, group_count):
+    """Maximal runs of physically short edges, with endpoint roundoff accounted for."""
+    delta = np.abs(np.diff(points, axis=0))
+    # Allow for rounding at the two endpoints of a varying coordinate.
+    # A common coordinate cancels exactly, even far from the origin.
+    ulps = np.abs(np.spacing(points))
+    uncertainty = np.where(delta == 0, 0., .5 * (ulps[:-1] + ulps[1:]))
+    upper_length = np.hypot.reduce(delta + uncertainty, axis=1)
+    short = upper_length < size - 8 * np.finfo(float).eps * size
+    changes = np.diff(np.r_[False, short, False].astype(np.int8))
+    begins = np.flatnonzero(changes == 1).tolist()
+    ends = np.flatnonzero(changes == -1).tolist()
+    return [(begin, end) for begin, end in zip(begins, ends) if end - begin > group_count]
+
+
 class DenseLinePartition:
     def __init__(self, data, interfaces=()):
         self.data = data
@@ -39,18 +54,8 @@ class DenseLinePartition:
         else:
             points = data["xy"][ids[start:stop + 1]]
             size /= data["scale"]
-        delta = np.abs(np.diff(points, axis=0))
-        # Allow for rounding at the two endpoints of a varying coordinate.
-        # A common coordinate cancels exactly, even far from the origin.
-        ulps = np.abs(np.spacing(points))
-        uncertainty = np.where(delta == 0, 0., .5 * (ulps[:-1] + ulps[1:]))
-        upper_length = np.hypot.reduce(delta + uncertainty, axis=1)
-        short = upper_length < size - 8 * np.finfo(float).eps * size
-        changes = np.diff(np.r_[False, short, False].astype(np.int8))
-        begins = (np.flatnonzero(changes == 1) + start).tolist()
-        ends = (np.flatnonzero(changes == -1) + start).tolist()
-        group_count = data.get("small_element_group_count", 0)
-        runs = [(begin, end) for begin, end in zip(begins, ends) if end - begin > group_count]
+        runs = [(start + begin, start + end) for begin, end in
+                dense_runs(points, size, data.get("small_element_group_count", 0))]
         endpoints = sorted((index, role) for run in runs for index, role in zip(run, ("begin", "end"))
                            if start < index < stop)
         if not endpoints:

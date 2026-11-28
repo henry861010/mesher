@@ -108,19 +108,23 @@ class BoxIndex:
         return ids[np.all(self.upper[ids] >= lo, axis=1)
                    & np.all(self.lower[ids] <= hi, axis=1)]
 
-    def query(self, lo, hi):
+    def query(self, lo, hi, *, stats=None):
         if self._root is None:
             return np.empty(0, dtype=int)
         lo, hi = np.asarray(lo), np.asarray(hi)
         stack, matches = [self._root], []
         while stack:
             node = stack.pop()
+            if stats is not None:
+                stats["visited_nodes"] += 1
             if (node.upper[0] < lo[0] or node.lower[0] > hi[0]
                     or node.upper[1] < lo[1] or node.lower[1] > hi[1]):
                 continue
             if node.ids is None:
                 stack.extend((node.right, node.left))
             else:
+                if stats is not None:
+                    stats["leaf_items"] += len(node.ids)
                 found = self._filter_leaf(node.ids, lo, hi)
                 if len(found):
                     matches.append(found)

@@ -8,22 +8,29 @@ from time import perf_counter
 from typing import Any
 
 import numpy as np
-from ...tolerance import GeometryTolerance, GeometryToleranceError, resolve_tolerance
+from ...tolerance import GeometryTolerance, GeometryToleranceError, resolve_tolerance, within_distance
 from numpy.typing import NDArray
 
 from ..generators import generate_rectilinear_mesh_optimal
-from ..generators._holed_geometry import normalize_patterns
 from ..generators._canonical import canonical_geometry
 from ..model import Mesh2D
-from ._full_geometry import (complement_domains, discover_boundaries,
+from ._contact import FrontChain
+from ._full_contact import mesh_contact_regions
+from ._full_sources import plan_layer_sources
+from .layer._planning.front import validate_min_expand_ratio
+from ._full_geometry import (_edges, _interface_ids, complement_domains, discover_boundaries,
                              section_outline_points, validate_fronts)
-from .layer import QuadLayerError, generate_layer_adaptive_mesh, plan_quad_sections
+from ._quality import quad_shape
+from .layer import QuadLayerError
 from .layer._errors import layer_error
 from .layer._geometry import BoxIndex, area, cross
 from .layer._line_policy import (DEFAULT_DENSE_MIN_GAP_RATIO, DEFAULT_MAX_TRANSITION_COUNT,
                                  validate_dense_parameters, validate_line_parameters)
-from .layer._mesher import _generate_layer_adaptive_mesh
-from .layer._validation import _check_edge_geometry, _check_overlaps
+from .layer._mesher import _generate_layer_adaptive_mesh, _prepare_plan, _world_section_plan
+from .layer._limits import check_element_limit
+from .layer._pattern_index import PatternIndex, record_work
+from .layer._patterns import AxisPattern
+from .layer._validation import _check_edge_geometry, _check_overlaps, _check_patterns
 
 
 @dataclass(frozen=True)
@@ -32,6 +39,8 @@ class FullAdaptiveMeshResult:
 
     ``outer_outline`` is a clockwise loop with implicit closure.
     ``layer_outlines[layer][boundary]`` is an ordered node-ID chain;
+    an open or exhausted front has an empty entry. ``front_chains[layer][boundary]``
+    contains all remaining chains and their closure flags. The
     boundary order follows the original ``EditorMesh2D.outlines``.
     Diagnostics record that order's containment tree and each construction call.
     Layer and boundary indices are zero based.
@@ -42,6 +51,7 @@ class FullAdaptiveMeshResult:
     layer_outlines: list[list[list[int]]]
     diagnostics: dict[str, Any]
     tolerance: GeometryTolerance = field(default_factory=resolve_tolerance)
+    front_chains: list[list[list[FrontChain]]] = field(default_factory=list)
 
 
 def _call(operation, *, stage, **context):
@@ -99,29 +109,6 @@ def _inputs(element_sizes, expand_ratio, pattern_lines):
     return sizes, float(expand_ratio), patterns
 
 
-def _edges(loop):
-    return {tuple(sorted((int(a), int(b))))
-            for a, b in zip(loop, np.roll(loop, -1))}
-
-
-def _interface_ids(mesh, outline, global_mesh, global_ids):
-    """Map only an explicitly paired interface, with exact canonical XY values."""
-    local_ids = np.asarray(outline, dtype=np.int64)
-    if len(local_ids) != len(global_ids):
-        raise ValueError("adaptive and global interfaces have different node counts")
-    lookup = {tuple(mesh.nodes[node, :2]): int(node) for node in local_ids}
-    if len(lookup) != len(local_ids):
-        raise ValueError("an interface has duplicate node coordinates")
-    try:
-        mapped = np.asarray([lookup[tuple(global_mesh.nodes[node, :2])]
-                             for node in global_ids], dtype=np.int64)
-    except KeyError as error:
-        raise ValueError("adaptive and global interface coordinates differ") from error
-    if len(np.unique(mapped)) != len(local_ids) or _edges(mapped) != _edges(local_ids):
-        raise ValueError("adaptive and global interface edge cycles differ")
-    return mapped
-
-
 def _assemble(working, final_outlines, regions):
     """Append global cells without equivalencing or renumbering existing nodes."""
     nodes, elements = [working.nodes], [working.elements]
@@ -155,7 +142,7 @@ def _assemble(working, final_outlines, regions):
     return Mesh2D(np.vstack(nodes), np.vstack(elements)), outer_ids
 
 
-def _validate_complete(mesh, source_nodes, source_elements, outer, outer_ids):
+def _validate_complete(mesh, source_nodes, source_elements, outer, outer_ids, *, patterns=(), tolerance=None):
     """Validate the assembled topology and geometry before the sole caller commit."""
     if (not np.array_equal(mesh.nodes[:len(source_nodes)], source_nodes)
             or not np.array_equal(mesh.elements[:len(source_elements)], source_elements)):
@@ -195,11 +182,69 @@ def _validate_complete(mesh, source_nodes, source_elements, outer, outer_ids):
               4 * abs(float(np.spacing(np.max(np.abs(mesh.nodes[:, :2]))))) / scale)
     edge_points = xy[keys]
     edge_index = BoxIndex(edge_points.min(axis=1), edge_points.max(axis=1), tol)
+    if tolerance is not None:
+        tolerance.check_resolution(mesh.nodes[len(source_nodes):, :2], stage="full_mesh_validation",
+                                   source="adaptive_completion")
+        added = mesh.elements[len(source_elements):]
+        for begin in range(0, len(added), 65_536):
+            block = added[begin:begin + 65_536]
+            corners = mesh.nodes[block, :2]
+            short = within_distance(corners, np.roll(corners, -1, axis=1), tolerance)
+            if np.any(short):
+                row, column = np.argwhere(short)[0]
+                raise QuadLayerError("a completed Quad4 edge is below geometric resolution",
+                                     code="feature_below_resolution", stage="full_mesh_validation",
+                                     edge=block[row, [column, (column + 1) % 4]].tolist(),
+                                     tolerance=tolerance.absolute)
     cell_index = BoxIndex(cells.min(axis=1), cells.max(axis=1), tol)
     empty_index = BoxIndex(np.empty((0, 2)), np.empty((0, 2)), tol)
     _check_edge_geometry(keys, edge_points, np.empty((0, 2), dtype=np.int64),
                          np.empty((0, 2, 2)), edge_index, empty_index, tol)
     _check_overlaps(cells, np.empty((0, 4, 2)), cell_index, empty_index, tol)
+    if len(patterns):
+        records = [AxisPattern.from_points((line - outer[0]) / scale) for line in patterns]
+        _check_patterns(records, cells, np.empty((0, 4, 2)), cell_index, empty_index,
+                        edge_points, np.empty((0, 2, 2)), edge_index, empty_index,
+                        tolerance.normalized(scale))
+
+
+def _build_prepared_layer(working, outline, source, size, **options):
+    """Repair and transition share one source budget and diagnostic total."""
+    repair = source["_repair_diagnostics"]
+    previous_count = repair["repair_added_elements"]
+    check_element_limit(previous_count + 1, 1_000_000, stage="layer_construction",
+                        count_kind="lower_bound")
+    try:
+        result = _generate_layer_adaptive_mesh(
+            working, outline, size, _prepared_source=source,
+            max_added_elements=1_000_000 - previous_count, **options)
+    except QuadLayerError as error:
+        if error.code == "element_limit_exceeded" and "required_elements" in error.context:
+            error.context["limit"] = 1_000_000
+            error.context["required_elements"] += previous_count
+        raise
+    result.diagnostics["added_nodes"] += repair["repair_added_nodes"]
+    result.diagnostics["added_elements"] += previous_count
+    result.diagnostics["max_added_elements"] = 1_000_000
+    return result
+
+
+def _include_repair_quality(mesh, layers):
+    """Report quality over the same repair and growth cells charged to an owner."""
+    for layer in layers:
+        for record in layer:
+            if not record.get("repair_added_elements"):
+                continue
+            quality = record.setdefault("quality", {})
+            worst_aspect = quality.get("max_aspect_ratio", 1.)
+            worst_jacobian = quality.get("min_scaled_jacobian", 1.)
+            for patch in (*record["slot_repairs"], *record["corner_repairs"]):
+                quads = mesh.elements[patch["element_start"]:patch["element_end"]]
+                aspect, jacobian = quad_shape(mesh.nodes[quads, :2])
+                worst_aspect = max(worst_aspect, float(aspect.max()))
+                worst_jacobian = min(worst_jacobian, float(jacobian.min()))
+            quality.update(max_aspect_ratio=worst_aspect, min_scaled_jacobian=worst_jacobian,
+                           worst_score=max(worst_aspect, 1. / worst_jacobian))
 
 
 def generate_full_adaptive_mesh(
@@ -208,6 +253,7 @@ def generate_full_adaptive_mesh(
     *,
     outer_outline,
     expand_ratio: float = 1.5,
+    min_expand_ratio: float | None = None,
     pattern_lines=(),
     max_transition_count: int = DEFAULT_MAX_TRANSITION_COUNT,
     min_size_ratio: float | None = None,
@@ -229,8 +275,9 @@ def generate_full_adaptive_mesh(
     Sources must have convex CCW Quad4s, Z=0, and even boundary segment counts.
     Source boundaries follow the single-layer near-axis contract. The global
     outer outline is a simple axis-aligned XY loop, with optional closure.
-    Boundary contacts, collisions, hole collapse and unsupported fixed-boundary
-    layouts fail without retrying with different sizes or extra layers.
+    Growing fronts that meet share an interface or a conforming single-row
+    strip. Growth stops at the outer wall and in a filled hole. Invalid input
+    boundaries and infeasible fixed interfaces fail before the caller is updated.
 
     Patterns retain the existing layer constraints and become horizontal or
     vertical through shared coordinate canonicalization. Each underlying call retains
@@ -257,11 +304,20 @@ def generate_full_adaptive_mesh(
     are planned before global meshing and retained in the final fixed interface, even if global
     meshing adds a closer node. ``dense_region_tolerance`` has been removed.
 
+    With a positive ``min_expand_ratio``, near parallel guides remain meshed
+    inside the layer. Each skipped guide restarts the search with reach
+    ``element_size * expand_ratio``. If no guide is in reach, advance one
+    element size from the current origin. At a physical wall, growth terminates on the
+    wall. Opposing fronts share a conforming interface. Subsequent layers
+    advance only from free chains; a filled hole has no remaining chain.
+
     All work is staged privately. Success updates and returns the original mesh;
     any failure leaves both original arrays unchanged. QuadLayerError context
     includes zero-based layer/boundary/global-region indices when applicable.
     """
     started = perf_counter()
+    floor = validate_min_expand_ratio(min_expand_ratio)
+
     max_transition_count, min_size_ratio, max_size_ratio = validate_line_parameters(
         max_transition_count, min_size_ratio, max_size_ratio)
     small_element_size, small_element_group_count, dense_mapping_angle, dense_min_gap_ratio = (
@@ -282,12 +338,55 @@ def generate_full_adaptive_mesh(
     outlines = topology.outlines
     layer_outlines, layer_diagnostics = [], []
 
-    for layer_index, size in enumerate(sizes[:-1]):
+    def finish(completed, outer_ids, front_chains, global_diagnostics):
+        _call(lambda: _validate_complete(completed, source_nodes, source_elements, topology.outer_outline, outer_ids,
+                                         patterns=patterns, tolerance=policy),
+              stage="full_mesh_validation")
+        _include_repair_quality(completed, layer_diagnostics)
+        diagnostics = {
+            "geometry_tolerance": policy.absolute, "element_sizes": sizes,
+            "max_transition_count": max_transition_count, "min_size_ratio": min_size_ratio,
+            "max_size_ratio": max_size_ratio, "small_element_size": small_element_size,
+            "small_element_group_count": small_element_group_count,
+            "dense_mapping_angle": dense_mapping_angle, "dense_min_gap_ratio": dense_min_gap_ratio,
+            "line_policy_active": any(record.get("line_policy_active", False)
+                                      for layer in layer_diagnostics[:-1] for record in layer),
+            "boundaries": [{"boundary_index": i, "parent_index": parent,
+                            "kind": "exterior" if sign < 0 else "hole"}
+                           for i, (parent, sign) in enumerate(zip(topology.parents, topology.signs))],
+            "layers": layer_diagnostics, "global_regions": global_diagnostics,
+            "added_nodes": completed.node_count - mesh.node_count,
+            "added_elements": completed.element_count - mesh.element_count,
+            "elapsed_seconds": perf_counter() - started}
+        if floor:
+            diagnostics["min_expand_ratio"] = floor
+        mesh.replace_data(nodes=completed.nodes, elements=completed.elements)
+        return FullAdaptiveMeshResult(mesh, outer_ids, layer_outlines, diagnostics, policy, front_chains)
+
+    pattern_index = PatternIndex(patterns)
+    record_work("physical_versions")
+    front_chains = []
+    for layer_index, size in enumerate(sizes):
+        sources = _call(lambda: plan_layer_sources(working, outlines, topology, size, pattern_index, ratio, floor),
+                        stage="contact_planning", layer_index=layer_index)
+        working, outlines = sources.mesh, sources.outlines
+        if sources.contact:
+            completed, outer_ids, chains, details, regions = _call(lambda: mesh_contact_regions(
+                working, outlines, topology, sizes[layer_index:], pattern_index, ratio,
+                floor, max_transition_count, sources.repairs, layer_index, dense_size=small_element_size,
+                dense_count=small_element_group_count), stage="contact_meshing",
+                layer_index=layer_index)
+            layer_outlines.extend([[c[0].nodes if len(c) == 1 and c[0].closed else [] for c in layer]
+                                   for layer in chains])
+            layer_diagnostics.extend(details)
+            return finish(completed, outer_ids, front_chains + chains, regions)
+        if layer_index == len(sizes) - 1:
+            break
         current, diagnostics = [], []
         for boundary_index, outline in enumerate(outlines):
             result = _call(
-                lambda: generate_layer_adaptive_mesh(working, outline, size,
-                            tolerance=policy,
+                lambda: _build_prepared_layer(working, outline, sources.prepared[boundary_index], size,
+                            tolerance=policy, min_expand_ratio=floor,
                             expand_ratio=ratio, pattern_lines=patterns,
                             max_transition_count=max_transition_count,
                             min_size_ratio=min_size_ratio, max_size_ratio=max_size_ratio,
@@ -301,17 +400,18 @@ def generate_full_adaptive_mesh(
                         layer_index=layer_index)
         outlines = current
         layer_outlines.append(current)
+        front_chains.append([[FrontChain(o, True)] for o in current])
         layer_diagnostics.append(diagnostics)
 
     final_index, final_size = len(sizes) - 1, sizes[-1]
     fronts, dense_targets, gap_limited = [], [], []
     for boundary_index, outline in enumerate(outlines):
-        plan = _call(lambda: plan_quad_sections(working, outline, final_size,
-                         tolerance=policy,
-                         expand_ratio=ratio, pattern_lines=patterns,
+        plan = _call(lambda: _world_section_plan(*_prepare_plan(
+                         working, outline, final_size, patterns, ratio, policy, min_expand_ratio=floor,
+                         _prepared_source=sources.prepared[boundary_index],
                          small_element_size=small_element_size,
                          small_element_group_count=small_element_group_count,
-                         dense_mapping_angle=dense_mapping_angle, dense_min_gap_ratio=dense_min_gap_ratio),
+                         dense_mapping_angle=dense_mapping_angle, dense_min_gap_ratio=dense_min_gap_ratio)),
                      stage="final_layer_planning", layer_index=final_index,
                      boundary_index=boundary_index)
         fronts.append(_call(lambda: section_outline_points(plan), stage="final_layer_planning",
@@ -341,7 +441,8 @@ def generate_full_adaptive_mesh(
     for region_index, domain in enumerate(complement_domains(topology, fronts)):
         result = _call(lambda: generate_rectilinear_mesh_optimal(
                             final_size, domain.outer_outline, holes=domain.holes,
-                            pattern_lines=patterns, tolerance=topology.tolerance),
+                            pattern_lines=pattern_index.regional_lines(
+                                domain.outer_outline, policy.absolute), tolerance=topology.tolerance),
                        stage="global_meshing", layer_index=final_index,
                        global_region_index=region_index)
         if domain.boundary_index is not None:
@@ -363,9 +464,9 @@ def generate_full_adaptive_mesh(
         # after both adaptive and global elements have passed final validation.
         target_ids = np.arange(working.node_count, working.node_count + len(target), dtype=np.int64)
         working.nodes = np.vstack((working.nodes, np.column_stack((target, np.zeros(len(target))))))
-        result = _call(lambda: _generate_layer_adaptive_mesh(
-                            working, outline, final_size, expand_ratio=ratio,
-                            tolerance=policy,
+        result = _call(lambda: _build_prepared_layer(
+                            working, outline, sources.prepared[boundary_index], final_size, expand_ratio=ratio,
+                            tolerance=policy, min_expand_ratio=floor,
                             pattern_lines=patterns, outline_o=target_ids, fixed_outer_boundary=True,
                             small_element_size=small_element_size,
                             small_element_group_count=small_element_group_count,
@@ -379,30 +480,8 @@ def generate_full_adaptive_mesh(
     layer_outlines.append(current)
     layer_diagnostics.append(diagnostics)
     completed, outer_ids = _call(lambda: _assemble(working, current, regions), stage="global_assembly")
-    _call(lambda: _validate_complete(completed, source_nodes, source_elements, topology.outer_outline, outer_ids),
-          stage="full_mesh_validation")
-    diagnostics = {
-        "geometry_tolerance": policy.absolute,
-        "element_sizes": sizes,
-        "max_transition_count": max_transition_count,
-        "min_size_ratio": min_size_ratio,
-        "max_size_ratio": max_size_ratio,
-        "small_element_size": small_element_size,
-        "small_element_group_count": small_element_group_count,
-        "dense_mapping_angle": dense_mapping_angle,
-        "dense_min_gap_ratio": dense_min_gap_ratio,
-        "line_policy_active": len(sizes) > 1,
-        "boundaries": [{"boundary_index": index, "parent_index": parent,
-                        "kind": "exterior" if sign < 0 else "hole"}
-                       for index, (parent, sign) in enumerate(zip(topology.parents, topology.signs))],
-        "layers": layer_diagnostics,
-        "global_regions": global_diagnostics,
-        "added_nodes": completed.node_count - mesh.node_count,
-        "added_elements": completed.element_count - mesh.element_count,
-        "elapsed_seconds": perf_counter() - started,
-    }
-    mesh.replace_data(nodes=completed.nodes, elements=completed.elements)
-    return FullAdaptiveMeshResult(mesh, outer_ids, layer_outlines, diagnostics, tolerance=policy)
+    front_chains.append([[FrontChain(o, True)] for o in current])
+    return finish(completed, outer_ids, front_chains, global_diagnostics)
 
 
-__all__ = ["generate_full_adaptive_mesh", "FullAdaptiveMeshResult"]
+__all__ = ["generate_full_adaptive_mesh", "FullAdaptiveMeshResult", "FrontChain"]

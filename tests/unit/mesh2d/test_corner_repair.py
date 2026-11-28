@@ -181,6 +181,16 @@ class CornerRepairTests(unittest.TestCase):
         np.testing.assert_array_equal(mesh.elements[:len(source.elements)], source.elements)
         self.assertEqual(result.diagnostics['corner_repairs'], preview.diagnostics['corner_repairs'])
 
+    def test_widened_corner_repair_nodes_interior_finite_guides(self):
+        mesh, outline = _step()
+        patterns = [[(.25, 1.5), (.75, 1.5)], [(.5, 1.25), (.5, 2.5)]]
+        result = self.run_corner(mesh, outline, 2., min_expand_ratio=.5, pattern_lines=patterns)
+        self.assertEqual(result.diagnostics['corner_repairs'][0]['pattern_ids'], [0, 1])
+        for pattern in patterns:
+            self.assert_pattern_covered(mesh, pattern)
+        hits = np.linalg.norm(mesh.nodes[:, :2] - (.5, 1.5), axis=1) < 1e-10
+        self.assertEqual(np.count_nonzero(hits), 1)
+
     def test_repair_cap_and_world_coordinate_diagnostics(self):
         for scale, translation in ((1e-3, [100., -20.]), (1e3, [-4e5, 2e5])):
             with self.subTest(scale=scale):

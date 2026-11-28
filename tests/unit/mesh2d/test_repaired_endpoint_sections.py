@@ -28,10 +28,8 @@ class RepairedEndpointSectionsTests(unittest.TestCase):
                 np.testing.assert_array_equal(mesh.elements, elements)
                 self.assertEqual(len(plan.diagnostics["slot_repairs"]), 1)
                 self.assertEqual(len(plan.diagnostics["corner_repairs"]), 1)
-                original_sections = dict(data)
-                original_sections.pop("_original_data")
                 with self.assertRaises(QuadLayerError) as caught:
-                    _sections.partition_sections(original_sections)
+                    _sections.partition_sections(data, repaired_source=False)
                 self.assertIn("wedge", str(caught.exception))
                 front_data = dict(data)
                 _mesher._front(front_data)
@@ -53,8 +51,7 @@ class RepairedEndpointSectionsTests(unittest.TestCase):
         data = _mesher._prepare(mesh, outline, .2, patterns, 1., 1e-3)
         _mesher._validate_old_patterns(mesh, data)
         _mesher._front(data)
-        data["_original_data"] = dict(data)
-        plan = _sections.partition_sections(data)
+        plan = _sections.partition_sections(data, repaired_source=True)
         self.assertEqual(plan.diagnostics["sections"]["INNER_BOTH"], 1)
         locked = [seam for seam in plan.seams if seam.pattern_ids]
         self.assertEqual(len(locked), 1)

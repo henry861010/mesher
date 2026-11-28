@@ -1,4 +1,4 @@
-"""Transactional single-layer growth using exclusively direct Quad4 builders."""
+"""Transactional growth of a conforming Quad4 layer around a frozen boundary."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -9,15 +9,17 @@ from ....tolerance import GeometryTolerance, GeometryToleranceError, resolve_tol
 from numpy.typing import ArrayLike
 
 from ...model import Mesh2D
+from ._constrained_layer import build_constrained_layer, plan_constrained_layer
 from ._errors import geometric_errors, layer_error
 from ._fixed_boundary import (fixed_boundary_nodes, prepare_fixed_boundary,
                               restore_fixed_boundary)
 from ._geometry import area
 from ._limits import check_element_limit
+from ._old_mesh import edge_membership, old_edge_keys
 from ._line_policy import (DEFAULT_DENSE_MIN_GAP_RATIO, DEFAULT_MAX_TRANSITION_COUNT,
                            validate_dense_parameters, validate_line_parameters)
 from ._planning.front import (_expansion_distances, _front, _normalize_outline_o,
-                              _specified_front)
+                              _specified_front, validate_min_expand_ratio)
 from ._planning.source import _fail, _prepare, _validate_old_patterns
 from ._planning.sections import partition_sections
 from ._construction.sections import fill_sections, finalize_diagnostics, _quality_summary
@@ -59,26 +61,33 @@ def _world_repair_diagnostics(value, data, key=None):
     return value
 
 
-def _prepare_plan(mesh, outline_i, element_size, pattern_lines, expand_ratio, tolerance,
-                  *, expand_size=None, repair_slots=True, max_added_elements=None,
-                  repair_max_element_size=None, outline_o=None, fixed_outer_boundary=False,
-                  small_element_size=None, small_element_group_count=0, dense_mapping_angle=30.0,
-                  dense_min_gap_ratio=DEFAULT_DENSE_MIN_GAP_RATIO, _dense_seam_targets=None,
-                  _dense_gap_limited=()):
+def _normalized_mesh(mesh, data):
+    return Mesh2D(np.column_stack((data["xy"], np.zeros(len(mesh.nodes)))), mesh.elements)
+
+
+def _repair_proposals(mesh, outline, size, patterns, ratio, policy, floor, free_space, owner):
+    """Find possible repair footprints on the common, unstaged full-layer geometry."""
+    from ._repair.slots import repair_proposals
+    data = _prepare(mesh, outline, size, patterns, ratio, policy)
+    if area(data["source"]) >= 0:
+        return [], []
+    data.update(min_expand_ratio=floor, growth_space=free_space, source_owner=owner)
+    _expansion_distances(data)
+    return repair_proposals(_normalized_mesh(mesh, data), data)
+
+
+def _prepare_layer_source(mesh, outline_i, element_size, pattern_lines, expand_ratio, tolerance,
+                          *, min_expand_ratio=None, expand_size=None, repair_slots=True,
+                          max_added_elements=None, repair_max_element_size=None, outline_o=None,
+                          free_space=None, source_owner=None, defer_blocked=False, reserved_repairs=(),
+                          orthogonal_repairs_only=False, repair_features=None):
+    """Validate and repair the source before choosing or clipping its outer front."""
+    min_expand_ratio = validate_min_expand_ratio(min_expand_ratio)
     try:
         tolerance = resolve_tolerance(tolerance)
     except (TypeError, ValueError, OverflowError) as error:
         raise QuadLayerError("tolerance must be finite and positive", code="invalid_input",
                              stage="input_validation", parameter="tolerance") from error
-    if not isinstance(fixed_outer_boundary, (bool, np.bool_)):
-        _fail("fixed_outer_boundary must be a boolean", stage="input_validation",
-              parameter="fixed_outer_boundary")
-    if fixed_outer_boundary and outline_o is None:
-        _fail("fixed_outer_boundary requires outline_o", stage="input_validation",
-              parameter="outline_o")
-    small_element_size, small_element_group_count, dense_mapping_angle, dense_min_gap_ratio = (
-        validate_dense_parameters(small_element_size, small_element_group_count,
-                                  dense_mapping_angle, dense_min_gap_ratio))
     if not isinstance(repair_slots, (bool, np.bool_)):
         _fail("repair_slots must be a boolean", stage="input_validation", parameter="repair_slots")
     if repair_max_element_size is not None:
@@ -101,7 +110,20 @@ def _prepare_plan(mesh, outline_i, element_size, pattern_lines, expand_ratio, to
     except QuadLayerError as error:
         error.context.setdefault("stage", "input_validation")
         raise
+    data["min_expand_ratio"] = min_expand_ratio
     target = None if outline_o is None else _normalize_outline_o(outline_o, data)
+    def standalone_space(source_mesh, source):
+        from .._growth_space import GrowthSpace
+        return GrowthSpace.from_mesh(source_mesh, source["frozen"][:, 0],
+                                     None if target is None else target[0], tolerance)
+
+    standalone = free_space is None
+    if standalone:
+        source_owner = 0
+        if len(data["pattern_records"]):
+            free_space = standalone_space(mesh, data)
+    data.update(growth_space=free_space, source_owner=source_owner,
+                orthogonal_repairs_only=orthogonal_repairs_only)
     try:
         _validate_old_patterns(mesh, data)
     except QuadLayerError as error:
@@ -112,15 +134,22 @@ def _prepare_plan(mesh, outline_i, element_size, pattern_lines, expand_ratio, to
                           "repair_added_elements": 0}
     prepared_source = None
     if repair_slots and area(data["source"]) < 0:
-        from ._repair.slots import repair_slots as stage_repairs
+        from ._repair.slots import _repair_features, repair_slots as stage_repairs
         _expansion_distances(data)
-        normalized = Mesh2D(np.column_stack((data["xy"], np.zeros(len(mesh.nodes)))), mesh.elements)
+        normalized = _normalized_mesh(mesh, data)
         # Repair sampling uses element_size; coverage and the front use expand_h.
         repair_cap = (None if repair_max_element_size is None else
                       min(repair_max_element_size, float(element_size)) / data["scale"])
+        blocked = [] if defer_blocked else None
         try:
+            if repair_features is None:
+                repair_features = _repair_features(data)
             repair = stage_repairs(normalized, data, max_added_elements=max_added_elements,
-                                   repair_max_element_size=repair_cap)
+                                   repair_max_element_size=repair_cap,
+                                   blocked_repairs=blocked, reserved_repairs=reserved_repairs,
+                                   features=repair_features,
+                                   standalone_space=(lambda: standalone_space(mesh, data))
+                                   if free_space is None else None)
         except QuadLayerError as error:
             error.context.setdefault("stage", "slot_repair")
             raise
@@ -137,18 +166,90 @@ def _prepare_plan(mesh, outline_i, element_size, pattern_lines, expand_ratio, to
                 prepared_outline=[int(node) for chain in repair.outline for node in chain[:-1]],
                 edge_provenance=[list(map(int, edges)) for edges in repair.provenance])
             try:
-                data = _prepare(working, repair.outline, element_size, pattern_lines,
+                data = _prepare(working, repair.outline, element_size, original_data["pattern_records"].index,
                                 expand_ratio, tolerance, expand_size=expand_size,
                                 _semantic_directions=repair.directions, _frame=original_data)
             except QuadLayerError as error:
                 error.context.setdefault("stage", "repair_outline")
                 raise
+            if standalone and len(data["pattern_records"]):
+                free_space = standalone_space(working, data)
+            data.update(min_expand_ratio=min_expand_ratio, growth_space=free_space,
+                        source_owner=source_owner)
+            data["_oblique_repair"] = repair.oblique_mouth
             data["_original_data"] = original_data
             prepared_source = PreparedLayerSource(
                 working.nodes, working.elements, tuple(repair_diagnostics["prepared_outline"]),
                 len(mesh.nodes), len(mesh.elements), tolerance=data["tolerance"])
+            try:
+                _validate_old_patterns(working, data)
+            except QuadLayerError as error:
+                error.context.setdefault("stage", "pattern_validation")
+                raise
+        if blocked:
+            repair_diagnostics["blocked_repairs"] = blocked
     data["_source_mesh"] = working
     data["_repair_diagnostics"] = repair_diagnostics
+    if defer_blocked:
+        data["_repair_features"] = repair_features or []
+    return data, target, prepared_source
+
+
+def _check_standalone_contact(data, target):
+    """A standalone plan cannot join a foreign component that lies in its annulus."""
+    mesh = data["_source_mesh"]
+    keys = old_edge_keys(mesh.elements, data, boundary_only=True)
+    source = np.sort(data["frozen"], axis=1)
+    source = source[np.lexsort((source[:, 1], source[:, 0]))]
+    foreign = keys[~edge_membership(keys, source)]
+    if not len(foreign):
+        return
+    from .._growth_space import annulus_blocker_edge
+
+    blocked = annulus_blocker_edge(data, data["xy"][foreign], foreign,
+                                  () if target is None else target[0])
+    if blocked is not None:
+        raise QuadLayerError("the layer meets existing material and needs joint contact meshing",
+                             code="topology_change", stage="expansion", reason="blocked_front",
+                             blocker={"kind": "seed", "edge": foreign[blocked].tolist()})
+
+
+def _prepare_plan(mesh, outline_i, element_size, pattern_lines, expand_ratio, tolerance,
+                  *, min_expand_ratio=None, expand_size=None, repair_slots=True, max_added_elements=None,
+                  repair_max_element_size=None, outline_o=None, fixed_outer_boundary=False,
+                  small_element_size=None, small_element_group_count=0, dense_mapping_angle=30.0,
+                  dense_min_gap_ratio=DEFAULT_DENSE_MIN_GAP_RATIO, _dense_seam_targets=None,
+                  _dense_gap_limited=(), _prepared_source=None):
+    if not isinstance(fixed_outer_boundary, (bool, np.bool_)):
+        _fail("fixed_outer_boundary must be a boolean", stage="input_validation",
+              parameter="fixed_outer_boundary")
+    if fixed_outer_boundary and outline_o is None:
+        _fail("fixed_outer_boundary requires outline_o", stage="input_validation",
+              parameter="outline_o")
+    small_element_size, small_element_group_count, dense_mapping_angle, dense_min_gap_ratio = (
+        validate_dense_parameters(small_element_size, small_element_group_count,
+                                  dense_mapping_angle, dense_min_gap_ratio))
+    if _prepared_source is None:
+        data, target, prepared_source = _prepare_layer_source(
+            mesh, outline_i, element_size, pattern_lines, expand_ratio, tolerance,
+            min_expand_ratio=min_expand_ratio, expand_size=expand_size, repair_slots=repair_slots,
+            max_added_elements=max_added_elements, repair_max_element_size=repair_max_element_size,
+            outline_o=outline_o)
+    else:
+        # All accepted repairs are already present. Neighboring layers and the global
+        # grid may have appended cells or fixed target IDs since this source was staged.
+        prior = _prepared_source
+        data = _prepare(mesh, prior["ids"], element_size, prior["pattern_records"].index, expand_ratio, tolerance,
+                        expand_size=expand_size, _frame=prior, _semantic_directions=prior["directions"])
+        data.update(min_expand_ratio=prior["min_expand_ratio"], growth_space=prior["growth_space"],
+                    source_owner=prior["source_owner"], _source_mesh=mesh,
+                    _repair_diagnostics=prior["_repair_diagnostics"])
+        for key in ("expansion", "snapped", "supports", "narrow_bands", "edge_guide_offsets",
+                    "front", "inner", "outer"):
+            data[key] = prior[key].copy()
+        target = None if outline_o is None else _normalize_outline_o(outline_o, data)
+        prepared_source = None
+    repair_diagnostics = data["_repair_diagnostics"]
     data.update(fixed_outer_boundary=bool(fixed_outer_boundary),
                 small_element_size=small_element_size,
                 small_element_group_count=small_element_group_count,
@@ -158,23 +259,61 @@ def _prepare_plan(mesh, outline_i, element_size, pattern_lines, expand_ratio, to
         data["_dense_seam_targets"] = {
             key: (np.asarray(point) - data["origin"]) / data["scale"]
             for key, point in _dense_seam_targets.items()}
-    actions = []
-    if prepared_source is not None:
-        actions.append(("pattern_validation", lambda: _validate_old_patterns(working, data)))
-    actions.extend((("expansion", lambda: (_front(data) if target is None
-                                           else _specified_front(data, target))),
-                    ("section_partition", lambda: partition_sections(data))))
-    for stage, action in actions:
-        try:
-            result = action()
-        except QuadLayerError as error:
-            error.context.setdefault("stage", stage)
+    if target is not None and data["min_expand_ratio"] and _prepared_source is None:
+        # The supplied coordinates win. The automatic expansion identifies
+        # retained bands whose hard guides will now be inside that target.
+        data["target_reach"] = float(np.ptp(np.vstack((data["source"], target[1])), axis=0).max()
+                                     * data["scale"])
+        _expansion_distances(data)
+    def partition():
+        repaired_source = bool(repair_diagnostics["repair_added_elements"])
+        if data["min_expand_ratio"]:
+            manual_target = target is not None and _dense_seam_targets is None
+            short_target = (manual_target and min(data["expansion"]) + data["numeric_tol"]
+                            < data["h"] * data["min_expand_ratio"])
+            if any(data["narrow_bands"]) or short_target:
+                return plan_constrained_layer(data, specified_target=manual_target)
+            if manual_target:
+                # A prescribed target can enclose guides farther out than
+                # the automatic snap. Keep the section path for simple chords.
+                try:
+                    return partition_sections(data, repaired_source=repaired_source)
+                except QuadLayerError as error:
+                    if error.code != "unsupported_pattern_layout":
+                        raise
+                return plan_constrained_layer(data, specified_target=True)
+        return partition_sections(data, repaired_source=repaired_source)
+
+    try:
+        if target is not None:
+            _specified_front(data, target)
+            if _prepared_source is not None:
+                # The global mesh supplies node IDs on the automatically chosen front.
+                data["snapped"] = _prepared_source["snapped"].copy()
+        elif _prepared_source is None:
+            _front(data)
+        if _prepared_source is None:
+            _check_standalone_contact(data, target)
+    except QuadLayerError as error:
+        error.context.setdefault("stage", "expansion")
+        raise
+    try:
+        result = partition()
+    except QuadLayerError as error:
+        if (_prepared_source is not None and area(data["source"]) > 0
+                and error.context.get("reason") == "corner_reservations_meet"):
+            # The fixed inner target still bounds a valid annulus when opposite
+            # corner templates reserve the same portion of the inward source.
+            result = plan_constrained_layer(data)
+        else:
+            error.context.setdefault("stage", "section_partition")
             raise
     if fixed_outer_boundary:
         prepare_fixed_boundary(result, data)
     result = replace(result, prepared_source=prepared_source, tolerance=data["tolerance"],
                      diagnostics={**result.diagnostics, **repair_diagnostics,
                                   "geometry_tolerance": data["tolerance"].absolute,
+                                  "min_expand_ratio": data["min_expand_ratio"],
                                   "numerical_error_budget": {
                                       "normalized_length": data["numeric_tol"],
                                       "world_length": data["numeric_tol"] * data["scale"],
@@ -188,6 +327,7 @@ def plan_quad_sections(mesh: Mesh2D, outline_i: ArrayLike, element_size: float, 
                        fixed_outer_boundary: bool = False,
                        expand_size: float | None = None,
                        expand_ratio: float = 1.0,
+                       min_expand_ratio: float | None = None,
                        tolerance: GeometryTolerance | float | None = None,
                        repair_slots: bool = True,
                        repair_max_element_size: float | None = None,
@@ -200,6 +340,9 @@ def plan_quad_sections(mesh: Mesh2D, outline_i: ArrayLike, element_size: float, 
     All returned coordinates and expansion distances use the caller's frame.
     ``expand_size`` has the construction API's world-length semantics: None
     uses ``element_size`` as the expansion baseline, including pattern snapping.
+    With a positive ``min_expand_ratio``, the snap search restarts at each
+    skipped guide as in the generation API. A region with interior guides exposes its mandatory
+    outer points in ``front_anchors`` and the retained offsets in diagnostics.
     ``outline_i`` follows the construction API's flat node-ID loop contract,
     including caller-supplied orientation and automatic logical-edge grouping.
     Growth is to the left: exterior loops must be clockwise, holes counterclockwise.
@@ -229,13 +372,18 @@ def plan_quad_sections(mesh: Mesh2D, outline_i: ArrayLike, element_size: float, 
     This fraction is in [0, 1], defaults to 0.5, and is disabled at 0.
     """
     data, plan = _prepare_plan(mesh, outline_i, element_size, pattern_lines, expand_ratio,
-                              tolerance, expand_size=expand_size, repair_slots=repair_slots,
+                              tolerance, expand_size=expand_size, min_expand_ratio=min_expand_ratio,
+                              repair_slots=repair_slots,
                               repair_max_element_size=repair_max_element_size,
                               outline_o=outline_o, fixed_outer_boundary=fixed_outer_boundary,
                               small_element_size=small_element_size,
                               small_element_group_count=small_element_group_count,
                               dense_mapping_angle=dense_mapping_angle, dense_min_gap_ratio=dense_min_gap_ratio)
 
+    return _world_section_plan(data, plan)
+
+
+def _world_section_plan(data, plan):
     def world(points):
         result = points * data["scale"] + data["origin"]
         result.setflags(write=False)
@@ -246,6 +394,7 @@ def plan_quad_sections(mesh: Mesh2D, outline_i: ArrayLike, element_size: float, 
                                   for section in plan.sections),
                    seams=tuple(replace(seam, points=world(seam.points)) for seam in plan.seams),
                    front=world(plan.front),
+                   front_anchors=None if plan.front_anchors is None else world(plan.front_anchors),
                    edge_expansion=tuple(d * data["scale"] for d in plan.edge_expansion))
 
 
@@ -254,6 +403,7 @@ def generate_layer_adaptive_mesh(mesh: Mesh2D, outline_i: ArrayLike, element_siz
                       fixed_outer_boundary: bool = False,
                       expand_size: float | None = None,
                       expand_ratio: float = 1.0,
+                      min_expand_ratio: float | None = None,
                       tolerance: GeometryTolerance | float | None = None,
                       max_added_elements: int = 1_000_000,
                       max_transition_count: int = DEFAULT_MAX_TRANSITION_COUNT,
@@ -289,6 +439,22 @@ def generate_layer_adaptive_mesh(mesh: Mesh2D, outline_i: ArrayLike, element_siz
     continues to control mesh sizing. A parallel pattern within
     ``baseline * expand_ratio`` determines that whole edge's expansion;
     otherwise the expansion is the baseline.
+
+    ``min_expand_ratio=None`` or zero keeps nearest-guide snapping. With a
+    finite positive value, the nearest reachable guide becomes an interior
+    mesh edge if its distance is below ``element_size * min_expand_ratio``.
+    Restart the same search at each skipped guide. Snap to the first guide
+    meeting the threshold, or advance one baseline from the current origin
+    when the search finds none. Adjacent bands share
+    nodes at crossings and at finite guide endpoints. An explicit target
+    keeps its position even when it limits the available transition width.
+    The constrained-region diagnostics report the width of the transition
+    and the retained guide offsets in world units for each logical edge.
+    In a narrow band, complete source edges preferentially map one-to-one
+    onto a visible parallel guide or target. These rows inherit their source
+    spacing, including when it exceeds the requested LINE size range.
+    ``narrow_band_runs`` records the resulting spans, target edge lengths,
+    and any local transition needed for a corner, hard guide or fixed target.
 
     ``outline_o=None`` keeps that automatic expansion. Otherwise, supply an
     one-dimensional integer node-ID loop in ``mesh.nodes`` describing the complete
@@ -367,14 +533,16 @@ def generate_layer_adaptive_mesh(mesh: Mesh2D, outline_i: ArrayLike, element_siz
     source nodes and share single full-height edges. The first and last units
     absorb the exact endpoint seam chains.
 
-    Corners are reserved before straight LINE sections. Finite patterns may
-    follow boundaries or form complete source-to-front section interfaces;
-    interior endpoints and interior pattern junctions are unsupported.
+    The ordinary section planner reserves corners before straight LINEs.
+    Its patterns follow boundaries or complete source-to-front interfaces.
+    The constrained face planner also accepts interior endpoints, T contacts
+    and crossings. Dense contacts in these faces use normal projections so
+    orthogonal subfaces retain their finite guides and exact junctions.
     Source nodes, segments, and elements are immutable. Outside resampled LINE
     boundaries, size remains a target rather than a bound on every element edge.
     Unsupported sections or incompatible seam states raise :class:`QuadLayerError`;
     failures leave ``mesh`` untouched. There is no thin-collar retry.
-    No triangular mesh is constructed, including inside temporary builders.
+    Every mesh element, including during staged repairs, is a Quad4.
 
     ``small_element_size=None`` disables dense-run partitioning. A finite positive
     value splits each LINE at the ends of maximal runs of source edges strictly
@@ -400,7 +568,8 @@ def generate_layer_adaptive_mesh(mesh: Mesh2D, outline_i: ArrayLike, element_siz
     return _generate_layer_adaptive_mesh(
         mesh, outline_i, element_size, pattern_lines=pattern_lines, outline_o=outline_o,
         fixed_outer_boundary=fixed_outer_boundary,
-        expand_size=expand_size, expand_ratio=expand_ratio, tolerance=tolerance,
+        expand_size=expand_size, expand_ratio=expand_ratio, min_expand_ratio=min_expand_ratio,
+        tolerance=tolerance,
         max_added_elements=max_added_elements, repair_slots=repair_slots,
         repair_max_element_size=repair_max_element_size,
         max_transition_count=max_transition_count, min_size_ratio=min_size_ratio,
@@ -414,6 +583,7 @@ def _generate_layer_adaptive_mesh(mesh: Mesh2D, outline_i, element_size: float, 
                                  pattern_lines=(), outline_o=None,
                                  expand_size: float | None = None,
                                  expand_ratio: float = 1.0,
+                                 min_expand_ratio: float | None = None,
                                  tolerance: GeometryTolerance | float | None = None,
                                  max_added_elements: int = 1_000_000,
                                  max_transition_count: int = DEFAULT_MAX_TRANSITION_COUNT,
@@ -426,7 +596,8 @@ def _generate_layer_adaptive_mesh(mesh: Mesh2D, outline_i, element_size: float, 
                                  small_element_group_count: int = 0,
                                  dense_mapping_angle: float = 30.0,
                                  dense_min_gap_ratio: float = DEFAULT_DENSE_MIN_GAP_RATIO,
-                                 _dense_seam_targets=None, _dense_gap_limited=()) -> QuadLayerResult:
+                                 _dense_seam_targets=None, _dense_gap_limited=(),
+                                 _prepared_source=None) -> QuadLayerResult:
     """Shared transaction for public layers and full-mesh final interfaces.
 
     Fixed targets include every section's front contact and are never sampled
@@ -448,7 +619,7 @@ def _generate_layer_adaptive_mesh(mesh: Mesh2D, outline_i, element_size: float, 
               stage="input_validation", parameter="max_added_elements")
     max_added_elements = int(max_added_elements)
     destination = mesh
-    if isinstance(mesh, Mesh2D):
+    if isinstance(mesh, Mesh2D) and _prepared_source is None:
         try:
             mesh = Mesh2D(mesh.nodes, mesh.elements)
         except GeometryToleranceError as error:
@@ -456,7 +627,8 @@ def _generate_layer_adaptive_mesh(mesh: Mesh2D, outline_i, element_size: float, 
         except ValueError as error:
             raise QuadLayerError(str(error), stage="input_validation") from error
     data, plan = _prepare_plan(mesh, outline_i, element_size, pattern_lines, expand_ratio,
-                              tolerance, expand_size=expand_size, repair_slots=repair_slots,
+                              tolerance, expand_size=expand_size, min_expand_ratio=min_expand_ratio,
+                              repair_slots=repair_slots,
                               max_added_elements=max_added_elements,
                               repair_max_element_size=repair_max_element_size,
                               outline_o=outline_o, fixed_outer_boundary=fixed_outer_boundary,
@@ -464,26 +636,64 @@ def _generate_layer_adaptive_mesh(mesh: Mesh2D, outline_i, element_size: float, 
                               small_element_group_count=small_element_group_count,
                               dense_mapping_angle=dense_mapping_angle,
                               dense_min_gap_ratio=dense_min_gap_ratio,
-                              _dense_seam_targets=_dense_seam_targets, _dense_gap_limited=_dense_gap_limited)
+                              _dense_seam_targets=_dense_seam_targets, _dense_gap_limited=_dense_gap_limited,
+                              _prepared_source=_prepared_source)
     data["max_transition_count"] = max_transition_count
     data["min_size_ratio"] = min_size_ratio
     data["max_size_ratio"] = max_size_ratio
     working = data["_source_mesh"]
     repair_count = len(working.elements) - len(mesh.elements)
     data["max_added_elements"] = max_added_elements - repair_count
-    local_nodes = working.nodes.copy()
-    local_nodes[:, :2] = data["xy"]
+    constrained = plan.front_anchors is not None
     try:
-        nodes, quads, result_outline, registry_diagnostics = fill_sections(
-            local_nodes, plan, data, element_offset=len(working.elements))
+        if constrained:
+            def certify(nodes, world_nodes, quads, outline, registry):
+                return _certify_layer(mesh, plan, data, nodes, world_nodes, quads, outline, registry)
+
+            nodes, world_nodes, quads, result_outline, registry_diagnostics, all_quads = (
+                build_constrained_layer(plan, data, certify))
+        else:
+            local_nodes = working.nodes.copy()
+            local_nodes[:, :2] = data["xy"]
+            nodes, quads, result_outline, registry_diagnostics = fill_sections(
+                local_nodes, plan, data, element_offset=len(working.elements))
+            world_nodes = _world_nodes(nodes, working, data)
+            all_quads = _certify_layer(mesh, plan, data, nodes, world_nodes, quads,
+                                       result_outline, registry_diagnostics)
     except QuadLayerError as error:
         if error.code == "element_limit_exceeded":
             error.context["limit"] = max_added_elements
             error.context["required_elements"] += repair_count
         error.context.setdefault("stage", "section_assembly")
         raise
+    check_element_limit(len(all_quads), max_added_elements, stage="precommit")
+    elements = np.vstack((mesh.elements, all_quads))
+    diagnostics = {**plan.diagnostics, **registry_diagnostics,
+                   "added_nodes": len(nodes) - len(mesh.nodes), "added_elements": len(all_quads),
+                   "expand_added_nodes": len(nodes) - len(working.nodes),
+                   "expand_added_elements": len(quads),
+                   "quality": _quality_summary(world_nodes, all_quads),
+                   "max_added_elements": max_added_elements,
+                   "max_transition_count": max_transition_count,
+                   "min_size_ratio": min_size_ratio,
+                   "max_size_ratio": max_size_ratio,
+                   "fixed_outer_boundary": bool(fixed_outer_boundary),
+                   "line_policy_active": not fixed_outer_boundary,
+                   "edge_expansion": [d * data["scale"] for d in data["expansion"]],
+                   "snapped_patterns": data["snapped"], "elapsed_seconds": perf_counter() - start}
+    # This is the only mutation of the caller's mesh.
+    mesh = destination
+    mesh.replace_data(nodes=world_nodes, elements=elements)
+    return QuadLayerResult(
+        mesh=mesh, outline=[int(node) for chain in result_outline for node in chain[:-1]],
+        diagnostics=diagnostics, tolerance=data["tolerance"])
+
+
+def _certify_layer(mesh, plan, data, nodes, world_nodes, quads, result_outline, registry_diagnostics):
+    working = data["_source_mesh"]
+    repair_count = len(working.elements) - len(mesh.elements)
+    fixed_outer_boundary = data["fixed_outer_boundary"]
     all_quads = np.vstack((working.elements[len(mesh.elements):], quads)) if repair_count else quads
-    world_nodes = _world_nodes(nodes, working, data)
     if fixed_outer_boundary:
         restore_fixed_boundary(world_nodes, nodes, result_outline, data)
     moved = smooth_selected_units(world_nodes, quads, registry_diagnostics["units"],
@@ -521,29 +731,10 @@ def _generate_layer_adaptive_mesh(mesh: Mesh2D, outline_i, element_size: float, 
             world_nodes[ids, :2] = list(moved.values())
             nodes[ids, :2] = (world_nodes[ids, :2] - data["origin"]) / data["scale"]
             validate_geometry()
-        finalize_diagnostics(world_nodes, nodes, quads, registry_diagnostics, plan, data,
-                             element_offset=len(working.elements))
+        if plan.front_anchors is None:
+            finalize_diagnostics(world_nodes, nodes, quads, registry_diagnostics, plan, data,
+                                 element_offset=len(working.elements))
     except QuadLayerError as error:
         error.context.setdefault("stage", "final_validation")
         raise
-    check_element_limit(len(all_quads), max_added_elements, stage="precommit")
-    elements = np.vstack((mesh.elements, all_quads))
-    diagnostics = {**plan.diagnostics, **registry_diagnostics,
-                   "added_nodes": len(nodes) - len(mesh.nodes), "added_elements": len(all_quads),
-                   "expand_added_nodes": len(nodes) - len(working.nodes),
-                   "expand_added_elements": len(quads),
-                   "quality": _quality_summary(world_nodes, all_quads),
-                   "max_added_elements": max_added_elements,
-                   "max_transition_count": max_transition_count,
-                   "min_size_ratio": min_size_ratio,
-                   "max_size_ratio": max_size_ratio,
-                   "fixed_outer_boundary": bool(fixed_outer_boundary),
-                   "line_policy_active": not fixed_outer_boundary,
-                   "edge_expansion": [d * data["scale"] for d in data["expansion"]],
-                   "snapped_patterns": data["snapped"], "elapsed_seconds": perf_counter() - start}
-    # This is the only mutation of the caller's mesh.
-    mesh = destination
-    mesh.replace_data(nodes=world_nodes, elements=elements)
-    return QuadLayerResult(
-        mesh=mesh, outline=[int(node) for chain in result_outline for node in chain[:-1]],
-        diagnostics=diagnostics, tolerance=data["tolerance"])
+    return all_quads

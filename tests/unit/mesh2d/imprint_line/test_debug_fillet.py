@@ -18,8 +18,8 @@ if HAS_GEOMETRY:
     from shapely import union_all
     from shapely.geometry import LineString, Point, Polygon, box
 
-    path = Path(__file__).resolve().parents[4] / "examples/debug_imprint_line.py"
-    spec = importlib.util.spec_from_file_location("debug_imprint_line", path)
+    path = Path(__file__).resolve().parents[4] / "examples/mm2_optimize_v1.py"
+    spec = importlib.util.spec_from_file_location(path.stem, path)
     example = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(example)
 

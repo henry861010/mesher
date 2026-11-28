@@ -1,0 +1,1522 @@
+{
+  "environment": {
+    "arch": "arm64",
+    "macOS": "14.6",
+    "python": "3.13.5",
+    "numpy": "2.5.2"
+  },
+  "warmups": 1,
+  "runs": 5,
+  "phase_seconds": "inclusive",
+  "phase_peak_mib": "cumulative process RSS",
+  "timings": {
+    "query": [
+      {
+        "case": "query",
+        "side": 1,
+        "runs": 5,
+        "local_predicates": {
+          "visited_nodes": 870,
+          "leaf_items": 4522,
+          "segment_hits": 544,
+          "section_edge_tests": 49504
+        },
+        "side_work": {
+          "endpoint": {
+            "build_seconds": 0.0007583750411868095,
+            "queries": 184,
+            "tests": 4,
+            "hits": 4,
+            "ids_sha256": "967c4c807c6d320a4786fbe9d53220c068cf20573f08c60ed16b27bce83f70d6",
+            "median_us": 12.792064808309078,
+            "p95_us": 20.796444732695818,
+            "work": {
+              "visited_nodes": 2088,
+              "leaf_items": 5069,
+              "endpoint_hits": 4
+            }
+          },
+          "parallel": {
+            "build_seconds": 0.0003907920327037573,
+            "queries": 184,
+            "tests": 108,
+            "hits": 62,
+            "ids_sha256": "30bd547fcd6aa6787457a8a38833a4aa2b13f1485268643e85e6b9b950424890",
+            "median_us": 20.062550902366638,
+            "p95_us": 27.326971758157015,
+            "work": {
+              "visited_nodes": 1756,
+              "leaf_items": 7807,
+              "parallel_hits": 108
+            }
+          }
+        },
+        "patterns": 420,
+        "queries": 44,
+        "mean_hits": 13.409090909090908,
+        "max_hits": 31,
+        "query_median_us": 36.49946302175522,
+        "query_p95_us": 56.15433910861612,
+        "build_seconds": 0.0004776669666171074,
+        "peak_mib": 97.25,
+        "work": {
+          "index_versions": 1,
+          "segment_trees": 1,
+          "visited_nodes": 871,
+          "segment_hits": 590,
+          "leaf_items": 4522
+        }
+      },
+      {
+        "case": "query",
+        "side": 4,
+        "runs": 5,
+        "local_predicates": {
+          "visited_nodes": 1222,
+          "leaf_items": 4522,
+          "segment_hits": 544,
+          "section_edge_tests": 49504
+        },
+        "side_work": {
+          "endpoint": {
+            "build_seconds": 0.015972709050402045,
+            "queries": 184,
+            "tests": 4,
+            "hits": 4,
+            "ids_sha256": "967c4c807c6d320a4786fbe9d53220c068cf20573f08c60ed16b27bce83f70d6",
+            "median_us": 16.249949112534523,
+            "p95_us": 24.029624182730913,
+            "work": {
+              "visited_nodes": 3560,
+              "leaf_items": 5069,
+              "endpoint_hits": 4
+            }
+          },
+          "parallel": {
+            "build_seconds": 0.007120166905224323,
+            "queries": 184,
+            "tests": 108,
+            "hits": 62,
+            "ids_sha256": "30bd547fcd6aa6787457a8a38833a4aa2b13f1485268643e85e6b9b950424890",
+            "median_us": 23.020897060632706,
+            "p95_us": 30.271557625383135,
+            "work": {
+              "visited_nodes": 3228,
+              "leaf_items": 7807,
+              "parallel_hits": 108
+            }
+          }
+        },
+        "patterns": 6720,
+        "queries": 704,
+        "mean_hits": 13.409090909090908,
+        "max_hits": 31,
+        "query_median_us": 38.791680708527565,
+        "query_p95_us": 58.57055075466633,
+        "build_seconds": 0.007761332904919982,
+        "peak_mib": 89.5,
+        "work": {
+          "index_versions": 1,
+          "segment_trees": 1,
+          "visited_nodes": 19553,
+          "segment_hits": 9440,
+          "leaf_items": 72352
+        }
+      },
+      {
+        "case": "query",
+        "side": 10,
+        "runs": 5,
+        "local_predicates": {
+          "visited_nodes": 1446,
+          "leaf_items": 3477,
+          "segment_hits": 544,
+          "section_edge_tests": 49504
+        },
+        "side_work": {
+          "endpoint": {
+            "build_seconds": 0.11964366608299315,
+            "queries": 184,
+            "tests": 4,
+            "hits": 4,
+            "ids_sha256": "967c4c807c6d320a4786fbe9d53220c068cf20573f08c60ed16b27bce83f70d6",
+            "median_us": 19.041122868657112,
+            "p95_us": 28.77317601814866,
+            "work": {
+              "visited_nodes": 4852,
+              "leaf_items": 4924,
+              "endpoint_hits": 4
+            }
+          },
+          "parallel": {
+            "build_seconds": 0.05781008303165436,
+            "queries": 184,
+            "tests": 108,
+            "hits": 62,
+            "ids_sha256": "30bd547fcd6aa6787457a8a38833a4aa2b13f1485268643e85e6b9b950424890",
+            "median_us": 25.958404876291752,
+            "p95_us": 34.11258803680539,
+            "work": {
+              "visited_nodes": 4328,
+              "leaf_items": 7218,
+              "parallel_hits": 108
+            }
+          }
+        },
+        "patterns": 42000,
+        "queries": 4400,
+        "mean_hits": 13.409090909090908,
+        "max_hits": 31,
+        "query_median_us": 39.24989141523838,
+        "query_p95_us": 61.416998505592346,
+        "build_seconds": 0.06403441703878343,
+        "peak_mib": 109.96875,
+        "work": {
+          "index_versions": 1,
+          "segment_trees": 1,
+          "visited_nodes": 164489,
+          "segment_hits": 59000,
+          "leaf_items": 332508
+        }
+      },
+      {
+        "case": "query",
+        "side": 20,
+        "runs": 5,
+        "local_predicates": {
+          "visited_nodes": 1622,
+          "leaf_items": 3477,
+          "segment_hits": 544,
+          "section_edge_tests": 49504
+        },
+        "side_work": {
+          "endpoint": {
+            "build_seconds": 0.5182559171225876,
+            "queries": 184,
+            "tests": 4,
+            "hits": 4,
+            "ids_sha256": "967c4c807c6d320a4786fbe9d53220c068cf20573f08c60ed16b27bce83f70d6",
+            "median_us": 20.87489701807499,
+            "p95_us": 29.6044978313148,
+            "work": {
+              "visited_nodes": 5588,
+              "leaf_items": 4924,
+              "endpoint_hits": 4
+            }
+          },
+          "parallel": {
+            "build_seconds": 0.24901533289812505,
+            "queries": 184,
+            "tests": 108,
+            "hits": 62,
+            "ids_sha256": "30bd547fcd6aa6787457a8a38833a4aa2b13f1485268643e85e6b9b950424890",
+            "median_us": 27.43746154010296,
+            "p95_us": 35.61248304322362,
+            "work": {
+              "visited_nodes": 5064,
+              "leaf_items": 7218,
+              "parallel_hits": 108
+            }
+          }
+        },
+        "patterns": 168000,
+        "queries": 17600,
+        "mean_hits": 13.409090909090908,
+        "max_hits": 31,
+        "query_median_us": 41.24990664422512,
+        "query_p95_us": 63.66618908941746,
+        "build_seconds": 0.271591667085886,
+        "peak_mib": 161.6875,
+        "work": {
+          "index_versions": 1,
+          "segment_trees": 1,
+          "visited_nodes": 728353,
+          "segment_hits": 236000,
+          "leaf_items": 1330032
+        }
+      }
+    ],
+    "stress": [
+      {
+        "case": "stress",
+        "side": 1,
+        "runs": 5,
+        "local_predicates": {
+          "visited_nodes": 840,
+          "leaf_items": 4497,
+          "segment_hits": 570,
+          "section_edge_tests": 51328
+        },
+        "side_work": {
+          "endpoint": {
+            "build_seconds": 0.0007525000255554914,
+            "queries": 184,
+            "tests": 4,
+            "hits": 4,
+            "ids_sha256": "967c4c807c6d320a4786fbe9d53220c068cf20573f08c60ed16b27bce83f70d6",
+            "median_us": 12.833974324166775,
+            "p95_us": 20.814372692257166,
+            "work": {
+              "visited_nodes": 2076,
+              "leaf_items": 5075,
+              "endpoint_hits": 4
+            }
+          },
+          "parallel": {
+            "build_seconds": 0.0004023339133709669,
+            "queries": 184,
+            "tests": 166,
+            "hits": 110,
+            "ids_sha256": "9cd704c75f884bc99f29f3329d917121063c88d79bf0722c70357fd9cdf637c4",
+            "median_us": 19.895960576832294,
+            "p95_us": 27.125002816319466,
+            "work": {
+              "visited_nodes": 1656,
+              "leaf_items": 8361,
+              "parallel_hits": 166
+            }
+          }
+        },
+        "patterns": 436,
+        "queries": 44,
+        "mean_hits": 14.863636363636363,
+        "max_hits": 47,
+        "query_median_us": 34.08349584788084,
+        "query_p95_us": 56.02235905826092,
+        "build_seconds": 0.00048262509517371655,
+        "peak_mib": 90.203125,
+        "work": {
+          "index_versions": 1,
+          "segment_trees": 1,
+          "visited_nodes": 841,
+          "segment_hits": 654,
+          "leaf_items": 4497
+        }
+      },
+      {
+        "case": "stress",
+        "side": 4,
+        "runs": 5,
+        "local_predicates": {
+          "visited_nodes": 1258,
+          "leaf_items": 5331,
+          "segment_hits": 922,
+          "section_edge_tests": 76160
+        },
+        "side_work": {
+          "endpoint": {
+            "build_seconds": 0.015032000141218305,
+            "queries": 184,
+            "tests": 4,
+            "hits": 4,
+            "ids_sha256": "967c4c807c6d320a4786fbe9d53220c068cf20573f08c60ed16b27bce83f70d6",
+            "median_us": 16.666948795318604,
+            "p95_us": 26.1895009316504,
+            "work": {
+              "visited_nodes": 3832,
+              "leaf_items": 6133,
+              "endpoint_hits": 4
+            }
+          },
+          "parallel": {
+            "build_seconds": 0.007190374890342355,
+            "queries": 184,
+            "tests": 934,
+            "hits": 878,
+            "ids_sha256": "99f2450339aacbd3cafc54d6b8875a8365c2fcdf3ff177a5a8147ca1e9203ea8",
+            "median_us": 23.875036276876926,
+            "p95_us": 41.63304110988973,
+            "work": {
+              "visited_nodes": 3436,
+              "leaf_items": 9692,
+              "parallel_hits": 934
+            }
+          }
+        },
+        "patterns": 6976,
+        "queries": 704,
+        "mean_hits": 14.863636363636363,
+        "max_hits": 287,
+        "query_median_us": 32.68744330853224,
+        "query_p95_us": 52.96880844980479,
+        "build_seconds": 0.008081624982878566,
+        "peak_mib": 100.03125,
+        "work": {
+          "index_versions": 1,
+          "segment_trees": 1,
+          "visited_nodes": 18427,
+          "segment_hits": 10464,
+          "leaf_items": 67477
+        }
+      },
+      {
+        "case": "stress",
+        "side": 10,
+        "runs": 5,
+        "local_predicates": {
+          "visited_nodes": 1860,
+          "leaf_items": 6271,
+          "segment_hits": 2892,
+          "section_edge_tests": 215104
+        },
+        "side_work": {
+          "endpoint": {
+            "build_seconds": 0.12057312508113682,
+            "queries": 184,
+            "tests": 4,
+            "hits": 4,
+            "ids_sha256": "967c4c807c6d320a4786fbe9d53220c068cf20573f08c60ed16b27bce83f70d6",
+            "median_us": 18.58349423855543,
+            "p95_us": 31.403638422489166,
+            "work": {
+              "visited_nodes": 4946,
+              "leaf_items": 5051,
+              "endpoint_hits": 4
+            }
+          },
+          "parallel": {
+            "build_seconds": 0.05912533309310675,
+            "queries": 184,
+            "tests": 5234,
+            "hits": 5180,
+            "ids_sha256": "465c5a026e91b4a979b295abd868f77d833a833fc9754a7501b23c34ffed42e9",
+            "median_us": 26.22895408421755,
+            "p95_us": 158.41268468648116,
+            "work": {
+              "visited_nodes": 5474,
+              "leaf_items": 12530,
+              "parallel_hits": 5234
+            }
+          }
+        },
+        "patterns": 43600,
+        "queries": 4400,
+        "mean_hits": 14.863636363636363,
+        "max_hits": 1631,
+        "query_median_us": 38.082944229245186,
+        "query_p95_us": 58.582983911037445,
+        "build_seconds": 0.06548470794223249,
+        "peak_mib": 103.765625,
+        "work": {
+          "index_versions": 1,
+          "segment_trees": 1,
+          "visited_nodes": 159523,
+          "segment_hits": 65400,
+          "leaf_items": 344643
+        }
+      },
+      {
+        "case": "stress",
+        "side": 20,
+        "runs": 5,
+        "local_predicates": {
+          "visited_nodes": 2974,
+          "leaf_items": 13448,
+          "segment_hits": 9932,
+          "section_edge_tests": 711744
+        },
+        "side_work": {
+          "endpoint": {
+            "build_seconds": 0.5282474579289556,
+            "queries": 184,
+            "tests": 4,
+            "hits": 4,
+            "ids_sha256": "967c4c807c6d320a4786fbe9d53220c068cf20573f08c60ed16b27bce83f70d6",
+            "median_us": 20.08292358368635,
+            "p95_us": 28.50006567314267,
+            "work": {
+              "visited_nodes": 5428,
+              "leaf_items": 4179,
+              "endpoint_hits": 4
+            }
+          },
+          "parallel": {
+            "build_seconds": 0.25480391713790596,
+            "queries": 184,
+            "tests": 20594,
+            "hits": 20540,
+            "ids_sha256": "3e6c84031bc8bfd75a0076ec4e48b97bdcc4f6ca903774790820688496f9f517",
+            "median_us": 28.50010059773922,
+            "p95_us": 525.920756626871,
+            "work": {
+              "visited_nodes": 8030,
+              "leaf_items": 28006,
+              "parallel_hits": 20594
+            }
+          }
+        },
+        "patterns": 174400,
+        "queries": 17600,
+        "mean_hits": 14.863636363636363,
+        "max_hits": 6431,
+        "query_median_us": 39.54209387302399,
+        "query_p95_us": 60.79208105802536,
+        "build_seconds": 0.2778856249060482,
+        "peak_mib": 164.109375,
+        "work": {
+          "index_versions": 1,
+          "segment_trees": 1,
+          "visited_nodes": 715883,
+          "segment_hits": 261600,
+          "leaf_items": 1384694
+        }
+      }
+    ],
+    "die": [
+      {
+        "case": "die",
+        "side": 1,
+        "runs": 5,
+        "seconds": 0.17978745815344155,
+        "phase_seconds": {
+          "old_pattern_validation": 0.0014443332329392433,
+          "expansion": 0.0008272910490632057,
+          "sources": 0.00895050005055964,
+          "section": 0.032535374630242586,
+          "layer": 0.12764958292245865,
+          "final_validation": 0.027701125014573336
+        },
+        "phase_peak_mib": {
+          "old_pattern_validation": 40.34375,
+          "expansion": 40.359375,
+          "sources": 40.359375,
+          "section": 40.375,
+          "layer": 40.453125,
+          "final_validation": 40.453125
+        },
+        "allocations": {},
+        "peak_mib": 40.46875,
+        "nodes": 113,
+        "elements": 100,
+        "below_threshold": 0,
+        "min_jacobian": 0.6772190444071821,
+        "work": {
+          "index_versions": 2,
+          "physical_versions": 1,
+          "segment_trees": 2,
+          "visited_nodes": 123,
+          "leaf_items": 178,
+          "segment_hits": 90,
+          "old_snapshot_builds": 2,
+          "old_coverage_checks": 3,
+          "parallel_hits": 6,
+          "visibility_tests": 6,
+          "endpoint_hits": 6,
+          "section_contact_tests": 33,
+          "anchor_tests": 132,
+          "section_edge_tests": 81
+        },
+        "nodes_sha256": "03dfb78aeb97ecd912db9933ff390a0ad927c54f358f7d1085ff924dfa547a8d",
+        "elements_sha256": "59ae8ae2046f8270a6415a4409d9f2ebe974c69e64f55693a244e020485bd4da"
+      },
+      {
+        "case": "die",
+        "side": 2,
+        "runs": 5,
+        "seconds": 0.4654652080498636,
+        "phase_seconds": {
+          "old_pattern_validation": 0.008829544065520167,
+          "expansion": 0.0030211249832063913,
+          "sources": 0.02667241683229804,
+          "section": 0.03157783183269203,
+          "layer": 0.28621175000444055,
+          "contact_overlay": 0.0020144169684499502,
+          "contact": 0.04384787520393729,
+          "final_validation": 0.10155733302235603
+        },
+        "phase_peak_mib": {
+          "old_pattern_validation": 40.625,
+          "expansion": 40.640625,
+          "sources": 40.640625,
+          "section": 40.5,
+          "layer": 40.609375,
+          "contact_overlay": 40.640625,
+          "contact": 41.1875,
+          "final_validation": 41.296875
+        },
+        "allocations": {
+          "overlay_nx": 8,
+          "overlay_ny": 8,
+          "overlay_cells": 64
+        },
+        "peak_mib": 41.328125,
+        "nodes": 381,
+        "elements": 356,
+        "below_threshold": 0,
+        "min_jacobian": 0.6772190444071821,
+        "work": {
+          "index_versions": 8,
+          "physical_versions": 1,
+          "segment_trees": 4,
+          "visited_nodes": 248,
+          "leaf_items": 1432,
+          "segment_hits": 186,
+          "old_snapshot_builds": 2,
+          "old_coverage_checks": 32,
+          "parallel_hits": 28,
+          "visibility_tests": 28,
+          "endpoint_hits": 8,
+          "section_contact_tests": 36,
+          "anchor_tests": 104,
+          "section_edge_tests": 84
+        },
+        "nodes_sha256": "0e25d492a81c15867efb4e011ea6955b9cd21fcc06f7f335ec6690d47edf3a6d",
+        "elements_sha256": "13c256f7c8e5d57bdcefc729fc39895d23f4b2c434c5ab02198f868c5721a5ea"
+      },
+      {
+        "case": "die",
+        "side": 4,
+        "runs": 5,
+        "seconds": 1.9443392080720514,
+        "phase_seconds": {
+          "old_pattern_validation": 0.08000825275667012,
+          "expansion": 0.011899541597813368,
+          "sources": 0.14585179183632135,
+          "section": 0.1246335837058723,
+          "layer": 1.2133199139498174,
+          "contact_overlay": 0.007505250163376331,
+          "contact": 0.1586505831219256,
+          "final_validation": 0.40239625005051494
+        },
+        "phase_peak_mib": {
+          "old_pattern_validation": 43.046875,
+          "expansion": 43.109375,
+          "sources": 43.078125,
+          "section": 42.75,
+          "layer": 42.90625,
+          "contact_overlay": 43.140625,
+          "contact": 44.40625,
+          "final_validation": 44.890625
+        },
+        "allocations": {
+          "overlay_nx": 14,
+          "overlay_ny": 14,
+          "overlay_cells": 196
+        },
+        "peak_mib": 45.21875,
+        "nodes": 1437,
+        "elements": 1390,
+        "below_threshold": 0,
+        "min_jacobian": 0.5778438363536285,
+        "work": {
+          "index_versions": 8,
+          "physical_versions": 1,
+          "segment_trees": 4,
+          "visited_nodes": 1144,
+          "leaf_items": 19072,
+          "segment_hits": 924,
+          "old_snapshot_builds": 2,
+          "old_coverage_checks": 384,
+          "parallel_hits": 112,
+          "visibility_tests": 112,
+          "endpoint_hits": 32,
+          "section_contact_tests": 144,
+          "anchor_tests": 416,
+          "section_edge_tests": 336
+        },
+        "nodes_sha256": "819cd9cc26e9f6564ca41e60eb456f0fade1ecfe03e597b555ce7d77aaeabc15",
+        "elements_sha256": "3568d7882f154ac7bbb07f8c1c3ac266512c91a838be8c3f5a9fb8a6f8052195"
+      }
+    ],
+    "staggered": [
+      {
+        "case": "staggered",
+        "side": 1,
+        "runs": 5,
+        "seconds": 0.17927054106257856,
+        "phase_seconds": {
+          "old_pattern_validation": 0.001438917126506567,
+          "expansion": 0.0008397500496357679,
+          "sources": 0.008935291785746813,
+          "section": 0.03273674985393882,
+          "layer": 0.12750108307227492,
+          "final_validation": 0.027801790973171592
+        },
+        "phase_peak_mib": {
+          "old_pattern_validation": 40.3125,
+          "expansion": 40.3125,
+          "sources": 40.3125,
+          "section": 40.328125,
+          "layer": 40.40625,
+          "final_validation": 40.484375
+        },
+        "allocations": {},
+        "peak_mib": 40.484375,
+        "nodes": 113,
+        "elements": 100,
+        "below_threshold": 0,
+        "min_jacobian": 0.6772190444071821,
+        "work": {
+          "index_versions": 2,
+          "physical_versions": 1,
+          "segment_trees": 2,
+          "visited_nodes": 123,
+          "leaf_items": 178,
+          "segment_hits": 90,
+          "old_snapshot_builds": 2,
+          "old_coverage_checks": 3,
+          "parallel_hits": 6,
+          "visibility_tests": 6,
+          "endpoint_hits": 6,
+          "section_contact_tests": 33,
+          "anchor_tests": 132,
+          "section_edge_tests": 81
+        },
+        "nodes_sha256": "03dfb78aeb97ecd912db9933ff390a0ad927c54f358f7d1085ff924dfa547a8d",
+        "elements_sha256": "59ae8ae2046f8270a6415a4409d9f2ebe974c69e64f55693a244e020485bd4da"
+      },
+      {
+        "case": "staggered",
+        "side": 2,
+        "runs": 5,
+        "seconds": 0.5075245839543641,
+        "phase_seconds": {
+          "old_pattern_validation": 0.008867916418239474,
+          "expansion": 0.003231334500014782,
+          "sources": 0.026621125172823668,
+          "section": 0.031060083070769906,
+          "layer": 0.2846800822298974,
+          "contact_overlay": 0.002676415955647826,
+          "contact": 0.06347379204817116,
+          "final_validation": 0.12500112503767014
+        },
+        "phase_peak_mib": {
+          "old_pattern_validation": 40.40625,
+          "expansion": 40.4375,
+          "sources": 40.40625,
+          "section": 40.25,
+          "layer": 40.375,
+          "contact_overlay": 40.453125,
+          "contact": 41.125,
+          "final_validation": 41.3125
+        },
+        "allocations": {
+          "overlay_nx": 15,
+          "overlay_ny": 8,
+          "overlay_cells": 120
+        },
+        "peak_mib": 41.40625,
+        "nodes": 465,
+        "elements": 433,
+        "below_threshold": 0,
+        "min_jacobian": 0.4160364218867096,
+        "work": {
+          "index_versions": 8,
+          "physical_versions": 1,
+          "segment_trees": 5,
+          "visited_nodes": 260,
+          "leaf_items": 1604,
+          "segment_hits": 194,
+          "old_snapshot_builds": 2,
+          "old_coverage_checks": 32,
+          "parallel_hits": 38,
+          "visibility_tests": 38,
+          "endpoint_hits": 8,
+          "section_contact_tests": 36,
+          "anchor_tests": 104,
+          "section_edge_tests": 84
+        },
+        "nodes_sha256": "a77d75dd26a0defd4bd8b6f2f331fc827ec1c0bafc56cfcc3698b44891945396",
+        "elements_sha256": "7f1d45a9d91867d0ef75826e9d5ccc924eef52d51eadeda5487c0cad8d66ab32"
+      },
+      {
+        "case": "staggered",
+        "side": 4,
+        "runs": 5,
+        "seconds": 2.235181584022939,
+        "phase_seconds": {
+          "old_pattern_validation": 0.07975554279983044,
+          "expansion": 0.014067166484892368,
+          "sources": 0.14774779183790088,
+          "section": 0.1246805835980922,
+          "layer": 1.2162545826286077,
+          "contact_overlay": 0.012030791956931353,
+          "contact": 0.25575537513941526,
+          "final_validation": 0.5912399580702186
+        },
+        "phase_peak_mib": {
+          "old_pattern_validation": 43.171875,
+          "expansion": 43.265625,
+          "sources": 43.203125,
+          "section": 42.921875,
+          "layer": 43.0625,
+          "contact_overlay": 43.40625,
+          "contact": 46.1875,
+          "final_validation": 47.0625
+        },
+        "allocations": {
+          "overlay_nx": 53,
+          "overlay_ny": 14,
+          "overlay_cells": 742
+        },
+        "peak_mib": 47.65625,
+        "nodes": 2024,
+        "elements": 1950,
+        "below_threshold": 21,
+        "min_jacobian": 0.31374579580045214,
+        "work": {
+          "index_versions": 8,
+          "physical_versions": 1,
+          "segment_trees": 5,
+          "visited_nodes": 1408,
+          "leaf_items": 21296,
+          "segment_hits": 972,
+          "old_snapshot_builds": 2,
+          "old_coverage_checks": 384,
+          "parallel_hits": 220,
+          "visibility_tests": 220,
+          "endpoint_hits": 32,
+          "section_contact_tests": 144,
+          "anchor_tests": 416,
+          "section_edge_tests": 336
+        },
+        "nodes_sha256": "9858fdc717797905504ae991947849e1513599461068c3adc0753840667aae05",
+        "elements_sha256": "0357eb84e8ac95424f7025b3b2700383f0dce44c7784341d787e47390bc3997f"
+      }
+    ],
+    "mm2": [
+      {
+        "case": "mm2",
+        "side": 1,
+        "runs": 5,
+        "seconds": 57.214068541070446,
+        "phase_seconds": {
+          "fillet_gap": 0.0019478751346468925,
+          "old_pattern_validation": 5.719411292113364,
+          "expansion": 0.07064120727591217,
+          "sources": 6.807100334204733,
+          "section": 1.361267670756206,
+          "layer": 23.982099833199754,
+          "contact_overlay": 0.08416525018401444,
+          "contact": 2.494232957949862,
+          "final_validation": 23.341531791957095
+        },
+        "phase_peak_mib": {
+          "fillet_gap": 43.953125,
+          "old_pattern_validation": 149.265625,
+          "expansion": 150.359375,
+          "sources": 149.265625,
+          "section": 148.78125,
+          "layer": 148.78125,
+          "contact_overlay": 150.515625,
+          "contact": 170.875,
+          "final_validation": 185.109375
+        },
+        "allocations": {
+          "overlay_nx": 51,
+          "overlay_ny": 89,
+          "overlay_cells": 4539
+        },
+        "peak_mib": 192.4375,
+        "nodes": 66533,
+        "elements": 66143,
+        "below_threshold": 8,
+        "min_jacobian": 0.3503247174200887,
+        "work": {
+          "index_versions": 8,
+          "physical_versions": 1,
+          "segment_trees": 5,
+          "visited_nodes": 88517,
+          "leaf_items": 401040,
+          "segment_hits": 26712,
+          "old_snapshot_builds": 2,
+          "old_coverage_checks": 26840,
+          "parallel_hits": 3490,
+          "visibility_tests": 3490,
+          "endpoint_hits": 400,
+          "section_contact_tests": 2698,
+          "anchor_tests": 5196,
+          "section_edge_tests": 10526
+        },
+        "nodes_sha256": "ad1e2fb664e2c006ed6549306872f2d1b79a41968cc49e9c96729bc6943f0b56",
+        "elements_sha256": "8732d23056999a94030f8668a4010ea22b79980927defbed4d2c08c1adc7fd53"
+      }
+    ]
+  },
+  "traced_mm2_allocations": {
+    "fillet_gap": 22320,
+    "contact_overlay": 1045916,
+    "overlay_nx": 51,
+    "overlay_ny": 89,
+    "overlay_cells": 4539
+  },
+  "historical_single_profiles": {
+    "original": {
+      "seconds": 144.86628162511624,
+      "phases": {
+        "generate_full_adaptive_mesh": {
+          "calls": 1,
+          "seconds": 144.499
+        },
+        "_build_prepared_layer": {
+          "calls": 44,
+          "seconds": 87.282
+        },
+        "plan_layer_sources": {
+          "calls": 2,
+          "seconds": 29.899
+        },
+        "_stage_sources": {
+          "calls": 2,
+          "seconds": 29.302
+        },
+        "_prepare_layer_source": {
+          "calls": 88,
+          "seconds": 29.29
+        },
+        "_validate_old_patterns": {
+          "calls": 88,
+          "seconds": 27.615
+        },
+        "_validate_complete": {
+          "calls": 1,
+          "seconds": 24.022
+        },
+        "mesh_contact_regions": {
+          "calls": 1,
+          "seconds": 3.002
+        },
+        "build_contact_patch": {
+          "calls": 1,
+          "seconds": 1.998
+        },
+        "_prepare": {
+          "calls": 132,
+          "seconds": 1.625
+        },
+        "_plan_fronts": {
+          "calls": 2,
+          "seconds": 0.574
+        },
+        "_chain_edges": {
+          "calls": 1,
+          "seconds": 0.439
+        },
+        "_fixed_boundaries": {
+          "calls": 1,
+          "seconds": 0.333
+        },
+        "advance": {
+          "calls": 2,
+          "seconds": 0.309
+        },
+        "_corner_seeds": {
+          "calls": 1,
+          "seconds": 0.309
+        },
+        "_expansion_distances": {
+          "calls": 88,
+          "seconds": 0.279
+        },
+        "discover_boundaries": {
+          "calls": 1,
+          "seconds": 0.212
+        },
+        "generate_rectilinear_mesh_optimal": {
+          "calls": 1,
+          "seconds": 0.152
+        },
+        "_partition": {
+          "calls": 1,
+          "seconds": 0.041
+        },
+        "_patch_patterns": {
+          "calls": 1,
+          "seconds": 0.0
+        }
+      }
+    },
+    "section_filter": {
+      "seconds": 81.72481487505138,
+      "phases": {
+        "generate_full_adaptive_mesh": {
+          "calls": 1,
+          "seconds": 81.296
+        },
+        "plan_layer_sources": {
+          "calls": 2,
+          "seconds": 28.909
+        },
+        "_stage_sources": {
+          "calls": 2,
+          "seconds": 28.322
+        },
+        "_prepare_layer_source": {
+          "calls": 88,
+          "seconds": 28.31
+        },
+        "_validate_old_patterns": {
+          "calls": 88,
+          "seconds": 26.633
+        },
+        "_build_prepared_layer": {
+          "calls": 44,
+          "seconds": 25.469
+        },
+        "_validate_complete": {
+          "calls": 1,
+          "seconds": 23.872
+        },
+        "mesh_contact_regions": {
+          "calls": 1,
+          "seconds": 2.686
+        },
+        "build_contact_patch": {
+          "calls": 1,
+          "seconds": 1.886
+        },
+        "_prepare": {
+          "calls": 132,
+          "seconds": 1.61
+        },
+        "_plan_fronts": {
+          "calls": 2,
+          "seconds": 0.56
+        },
+        "_corner_seeds": {
+          "calls": 1,
+          "seconds": 0.36
+        },
+        "_fixed_boundaries": {
+          "calls": 1,
+          "seconds": 0.317
+        },
+        "advance": {
+          "calls": 2,
+          "seconds": 0.302
+        },
+        "discover_boundaries": {
+          "calls": 1,
+          "seconds": 0.283
+        },
+        "_expansion_distances": {
+          "calls": 88,
+          "seconds": 0.274
+        },
+        "_chain_edges": {
+          "calls": 1,
+          "seconds": 0.253
+        },
+        "generate_rectilinear_mesh_optimal": {
+          "calls": 1,
+          "seconds": 0.143
+        },
+        "_partition": {
+          "calls": 1,
+          "seconds": 0.039
+        },
+        "_patch_patterns": {
+          "calls": 1,
+          "seconds": 0.0
+        }
+      }
+    }
+  },
+  "existing_regression": {
+    "baseline": [
+      {
+        "case": "layer",
+        "median": 0.2761323330923915,
+        "times": [
+          0.2761323330923915,
+          0.2766330000013113,
+          0.27582829096354544,
+          0.2764533329755068,
+          0.27515041595324874
+        ],
+        "elements": [
+          1451,
+          1451,
+          1451,
+          1451,
+          1451
+        ],
+        "trials": [
+          74,
+          74,
+          74,
+          74,
+          74
+        ],
+        "validations": [
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "searches": [
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      {
+        "case": "dense",
+        "median": 0.17511425004340708,
+        "times": [
+          0.1746922500897199,
+          0.17462050006724894,
+          0.17716962494887412,
+          0.17544487514533103,
+          0.17511425004340708
+        ],
+        "elements": [
+          282,
+          282,
+          282,
+          282,
+          282
+        ],
+        "trials": [
+          26,
+          26,
+          26,
+          26,
+          26
+        ],
+        "validations": [
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "searches": [
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      {
+        "case": "repair",
+        "median": 0.11268199980258942,
+        "times": [
+          0.11388391605578363,
+          0.11268199980258942,
+          0.1118093749973923,
+          0.11152695794589818,
+          0.11323925014585257
+        ],
+        "elements": [
+          64,
+          64,
+          64,
+          64,
+          64
+        ],
+        "trials": [
+          8,
+          8,
+          8,
+          8,
+          8
+        ],
+        "validations": [
+          2,
+          2,
+          2,
+          2,
+          2
+        ],
+        "searches": [
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      {
+        "case": "full",
+        "median": 1.3547586670611054,
+        "times": [
+          1.3547586670611054,
+          1.353186541935429,
+          1.456731041893363,
+          1.3566782500129193,
+          1.3476549158804119
+        ],
+        "elements": [
+          1062,
+          1062,
+          1062,
+          1062,
+          1062
+        ],
+        "trials": [
+          228,
+          228,
+          228,
+          228,
+          228
+        ],
+        "validations": [
+          6,
+          6,
+          6,
+          6,
+          6
+        ],
+        "searches": [
+          null,
+          null,
+          null,
+          null,
+          null
+        ]
+      },
+      {
+        "case": "fixed",
+        "median": 0.036241000052541494,
+        "times": [
+          0.03629858302883804,
+          0.035586790880188346,
+          0.03617125004529953,
+          0.036420959047973156,
+          0.036241000052541494
+        ],
+        "elements": [
+          21,
+          21,
+          21,
+          21,
+          21
+        ],
+        "trials": [
+          8,
+          8,
+          8,
+          8,
+          8
+        ],
+        "validations": [
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "searches": [
+          {
+            "candidate_visits": 8,
+            "ordering_prunes": 0
+          },
+          {
+            "candidate_visits": 8,
+            "ordering_prunes": 0
+          },
+          {
+            "candidate_visits": 8,
+            "ordering_prunes": 0
+          },
+          {
+            "candidate_visits": 8,
+            "ordering_prunes": 0
+          },
+          {
+            "candidate_visits": 8,
+            "ordering_prunes": 0
+          }
+        ]
+      },
+      {
+        "case": "line",
+        "median": 0.004549624864012003,
+        "times": [
+          0.00462354114279151,
+          0.004621957894414663,
+          0.004549624864012003,
+          0.004526457982137799,
+          0.004527791170403361
+        ],
+        "elements": [
+          184,
+          184,
+          184,
+          184,
+          184
+        ],
+        "trials": [
+          16,
+          16,
+          16,
+          16,
+          16
+        ]
+      }
+    ],
+    "current": [
+      {
+        "case": "layer",
+        "median": 0.27556025004014373,
+        "times": [
+          0.27524270792491734,
+          0.2761339161079377,
+          0.27502091717906296,
+          0.27556025004014373,
+          0.27647270797751844
+        ],
+        "elements": [
+          1451,
+          1451,
+          1451,
+          1451,
+          1451
+        ],
+        "trials": [
+          74,
+          74,
+          74,
+          74,
+          74
+        ],
+        "validations": [
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "searches": [
+          null,
+          null,
+          null,
+          null,
+          null
+        ],
+        "relative_time": 0.9979282286654336,
+        "element_delta": 0,
+        "trial_delta": 0
+      },
+      {
+        "case": "dense",
+        "median": 0.17531295912340283,
+        "times": [
+          0.17531295912340283,
+          0.1746301669627428,
+          0.17606549989432096,
+          0.17619545804336667,
+          0.17520387494005263
+        ],
+        "elements": [
+          282,
+          282,
+          282,
+          282,
+          282
+        ],
+        "trials": [
+          26,
+          26,
+          26,
+          26,
+          26
+        ],
+        "validations": [
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "searches": [
+          null,
+          null,
+          null,
+          null,
+          null
+        ],
+        "relative_time": 1.0011347396339618,
+        "element_delta": 0,
+        "trial_delta": 0
+      },
+      {
+        "case": "repair",
+        "median": 0.11292166681960225,
+        "times": [
+          0.11204612511210144,
+          0.11153133283369243,
+          0.11292166681960225,
+          0.1135577498935163,
+          0.11322308308444917
+        ],
+        "elements": [
+          64,
+          64,
+          64,
+          64,
+          64
+        ],
+        "trials": [
+          8,
+          8,
+          8,
+          8,
+          8
+        ],
+        "validations": [
+          2,
+          2,
+          2,
+          2,
+          2
+        ],
+        "searches": [
+          null,
+          null,
+          null,
+          null,
+          null
+        ],
+        "relative_time": 1.0021269325840216,
+        "element_delta": 0,
+        "trial_delta": 0
+      },
+      {
+        "case": "full",
+        "median": 1.3185455000493675,
+        "times": [
+          1.3211956250015646,
+          1.3171923751942813,
+          1.3176802499219775,
+          1.3185455000493675,
+          1.3221955839544535
+        ],
+        "elements": [
+          1062,
+          1062,
+          1062,
+          1062,
+          1062
+        ],
+        "trials": [
+          228,
+          228,
+          228,
+          228,
+          228
+        ],
+        "validations": [
+          6,
+          6,
+          6,
+          6,
+          6
+        ],
+        "searches": [
+          null,
+          null,
+          null,
+          null,
+          null
+        ],
+        "relative_time": 0.9732696546682403,
+        "element_delta": 0,
+        "trial_delta": 0
+      },
+      {
+        "case": "fixed",
+        "median": 0.031169582856819034,
+        "times": [
+          0.030573833966627717,
+          0.030596124939620495,
+          0.031169582856819034,
+          0.03126120800152421,
+          0.03132399986498058
+        ],
+        "elements": [
+          21,
+          21,
+          21,
+          21,
+          21
+        ],
+        "trials": [
+          8,
+          8,
+          8,
+          8,
+          8
+        ],
+        "validations": [
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        "searches": [
+          {
+            "candidate_visits": 8,
+            "ordering_prunes": 0
+          },
+          {
+            "candidate_visits": 8,
+            "ordering_prunes": 0
+          },
+          {
+            "candidate_visits": 8,
+            "ordering_prunes": 0
+          },
+          {
+            "candidate_visits": 8,
+            "ordering_prunes": 0
+          },
+          {
+            "candidate_visits": 8,
+            "ordering_prunes": 0
+          }
+        ],
+        "relative_time": 0.8600640934750692,
+        "element_delta": 0,
+        "trial_delta": 0
+      },
+      {
+        "case": "line",
+        "median": 0.004538750043138862,
+        "times": [
+          0.004571709083393216,
+          0.004591834032908082,
+          0.004538750043138862,
+          0.004520333139225841,
+          0.004538333043456078
+        ],
+        "elements": [
+          184,
+          184,
+          184,
+          184,
+          184
+        ],
+        "trials": [
+          16,
+          16,
+          16,
+          16,
+          16
+        ],
+        "relative_time": 0.9976097324069151,
+        "element_delta": 0,
+        "trial_delta": 0
+      }
+    ]
+  },
+  "fixed_seed_plan_work": {
+    "die_copies": [
+      1,
+      16,
+      100
+    ],
+    "per_case": {
+      "section_edge_tests": 23,
+      "anchor_tests": 22,
+      "visibility_tests": 2,
+      "section_contact_tests": 9
+    }
+  }
+}

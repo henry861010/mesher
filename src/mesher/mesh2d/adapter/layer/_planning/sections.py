@@ -12,7 +12,8 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from .._geometry import BoxIndex, area, area_epsilon, cross, on_segment, point_location, segment_contacts
-from .._patterns import covered_intervals, pattern_contacts, union_patterns
+from .._pattern_index import record_work
+from .._patterns import covered_intervals, pattern_contacts
 from .._types import QuadLayerError, QuadSectionPlan, Seam, Section
 from .dense import DenseLinePartition
 from .fixed_corners import fixed_corner_layouts
@@ -61,24 +62,30 @@ def _band_location(point, data, *, numerical=False):
 
 
 def _pattern_ids(points, patterns, tol):
+    if len(points) < 2 or not patterns:
+        return ()
+    edges = np.stack((points[:-1], points[1:]), axis=1)
     found = set()
-    for a, b in _segments(points):
-        for pattern in patterns:
-            intervals = covered_intervals(pattern, np.asarray(((a, b),)), tol)
-            if any(hi - lo > tol for lo, hi in intervals):
-                found.update(pattern.ids)
+    for pattern in patterns.nearby(points):
+        record_work("section_edge_tests", len(edges))
+        if any(hi - lo > tol for lo, hi in covered_intervals(pattern, edges, tol)):
+            found.update(pattern.ids)
     return tuple(sorted(found))
 
 
 def _with_anchors(points, anchors, tol):
     points = _clean(points, tol)
-    if len(points) < 2:
+    if len(points) < 2 or not len(anchors):
         return points
     result = [points[0]]
+    pad = tol + 16 * np.finfo(float).eps * max(1., np.abs(points).max())
     for a, b in _segments(points):
         delta = b - a
         length = float(np.linalg.norm(delta))
-        interior = [point for point in anchors if on_segment(point, a, b, tol)
+        local = anchors[np.all((anchors >= np.minimum(a, b) - pad)
+                               & (anchors <= np.maximum(a, b) + pad), axis=1)]
+        record_work("anchor_tests", len(local))
+        interior = [point for point in local if on_segment(point, a, b, tol)
                     and not _same(point, a, tol) and not _same(point, b, tol)]
         interior.sort(key=lambda point: float((point - a) @ delta) / length)
         result.extend(interior)
@@ -97,16 +104,20 @@ class _Chord:
 def _admit_patterns(data):
     """Return complete local transverse chords and mandatory pattern anchors."""
     tol, patterns = data["tol"], data["pattern_records"]
+    if not patterns:
+        return [], np.empty((0, 2))
     source, front, ids, chains = data["source"], data["front"], data["ids"], data["chains"]
     boundaries = list(_loop_segments(source)) + list(_loop_segments(front))
     boundary_points = np.asarray(boundaries)
     boundary_index = BoxIndex(boundary_points.min(axis=1), boundary_points.max(axis=1), tol)
-    chords, anchors = [], list(data["patterns"].reshape((-1, 2)))
-    for pattern in union_patterns(patterns, tol):
+    region = np.vstack((source, front))
+    chords, anchors = [], list(patterns.anchors(region))
+    for pattern in patterns.merged_near(region):
         pattern_ids = pattern.ids
         events = [(pattern.lo, pattern.point(pattern.lo), 0),
                   (pattern.hi, pattern.point(pattern.hi), 0)]
         for j in boundary_index.query(*pattern.bounds()):
+            record_work("section_contact_tests")
             for contact in pattern_contacts(pattern, *boundaries[j], tol):
                 # Keep exact boundary coordinates, preferring frozen source
                 # contacts when a finite endpoint represents the same point.
@@ -253,8 +264,6 @@ def _share_repaired_endpoint_seams(data, corners, seams):
     edge's actual front. Clip that projection to the front and let both corners
     own the same interface, retaining every frozen source segment.
     """
-    if "_original_data" not in data:
-        return
     tol = data["tol"]
     for edge, first in enumerate(corners):
         following = corners[(edge + 1) % len(corners)]
@@ -363,7 +372,7 @@ def _validate_sections(sections, seams, data):
         _fail("sections do not cover the requested expansion layer", expected_area=expected, section_area=total)
 
 
-def partition_sections(data) -> QuadSectionPlan:
+def partition_sections(data, *, repaired_source=False) -> QuadSectionPlan:
     """Partition normalized prepared geometry without creating or moving nodes."""
     chords, anchors = _admit_patterns(data)
     fixed = data.get("fixed_outer_boundary", False)
@@ -377,7 +386,8 @@ def partition_sections(data) -> QuadSectionPlan:
         anchors = np.vstack((data["outline_anchors"], anchors))
     registry = _Seams(data, anchors)
     corners = _make_corners(data, chords, registry)
-    _share_repaired_endpoint_seams(data, corners, registry)
+    if repaired_source:
+        _share_repaired_endpoint_seams(data, corners, registry)
     if not fixed:
         return _partition_sections(data, chords, anchors, registry, corners)
     last_error = None
@@ -425,10 +435,12 @@ def _partition_sections(data, chords, anchors, registry, corners):
         begin, end = corner.outgoing_index, following.incoming_index
         left, right = corner.right, following.left
         if begin > end:
-            _fail("neighboring corner reservations overlap", source_edge=edge, begin=begin, end=end)
+            _fail("neighboring corner reservations overlap", source_edge=edge, begin=begin, end=end,
+                  reason="corner_reservations_meet")
         if begin == end:
             if left != right:
-                _fail("touching source reservations leave a wedge between different interfaces", source_edge=edge)
+                _fail("touching source reservations leave a wedge between different interfaces",
+                      source_edge=edge, reason="corner_reservations_meet")
             continue
         source = data["ids"][edge]
         local = sorted((chord for chord in chords if chord.edge == edge and begin < chord.index < end),

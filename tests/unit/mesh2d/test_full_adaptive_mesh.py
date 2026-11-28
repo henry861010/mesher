@@ -153,9 +153,19 @@ class FullAdaptiveMeshTests(unittest.TestCase):
             self.assertTrue(on_domain, "final boundary must lie on the supplied outer polygon")
 
         self.assertEqual(len(result.layer_outlines), len(sizes))
-        for layer in result.layer_outlines:
+        for layer, chains in zip(result.layer_outlines, result.front_chains, strict=True):
             self.assertEqual(len(layer), len(original_outlines))
-            for outline, original in zip(layer, original_outlines):
+            for outline, active, original in zip(layer, chains, original_outlines, strict=True):
+                if not outline:
+                    self.assertFalse(len(active) == 1 and active[0].closed)
+                    for chain in active:
+                        edges = list(zip(chain.nodes, chain.nodes[1:]))
+                        if chain.closed:
+                            edges.append((chain.nodes[-1], chain.nodes[0]))
+                        for a, b in edges:
+                            self.assertEqual(incidence[tuple(sorted((a, b)))], 2)
+                    continue
+                self.assertEqual(outline, active[0].nodes)
                 self.assertEqual(len(outline), len(set(outline)))
                 self.assertTrue(all(isinstance(node, int) for node in outline))
                 nodes = _flat(outline)
@@ -213,19 +223,14 @@ class FullAdaptiveMeshTests(unittest.TestCase):
                 self.run_full(_cell_mesh(_block(), spacing=5e-5), [5e-5], outer,
                               tolerance=tolerance)
 
-    def test_tolerance_checks_final_front_clearance_atomically(self):
-        # The source is well separated, but its final front leaves a 1e-4 gap.
-        # The same tolerance must govern source, front, and global geometry.
+    def test_near_wall_front_snaps_only_within_tolerance(self):
         outer = _rectangle(-0.5001, -0.5001, 2.5001, 2.5001)
-        mesh = _cell_mesh(_block())
-        snapshot = self._snapshot(mesh)
-        with self.assertRaisesRegex(QuadLayerError, "tolerance") as caught:
-            generate_full_adaptive_mesh(mesh, [0.5], outer_outline=outer,
-                                        tolerance=2e-4)
-        self.assertEqual(caught.exception.code, "topology_change")
-        self.assertEqual(caught.exception.context["stage"], "final_front_validation")
-        self.assert_unchanged(mesh, snapshot)
-        self.run_full(mesh, [0.5], outer, tolerance=1e-6)
+        for tolerance, closed in ((2e-4, False), (1e-6, True)):
+            with self.subTest(tolerance=tolerance):
+                result = self.run_full(_cell_mesh(_block()), [0.5], outer, tolerance=tolerance)
+                self.assertEqual(bool(result.layer_outlines[0][0]), closed)
+                if not closed:
+                    self.assertEqual(result.front_chains[0][0], [])
 
     def test_invalid_tolerance_fails_atomically(self):
         for tolerance in (True, np.bool_(False), -1, np.nan, np.inf, -np.inf, 0, "bad"):
@@ -320,29 +325,26 @@ class FullAdaptiveMeshTests(unittest.TestCase):
                     generate_full_adaptive_mesh(mesh, sizes, outer_outline=_rectangle(-2, -2, 4, 4))
                 self.assert_unchanged(mesh, snapshot)
 
-    def test_later_layer_collision_and_touch_fail_atomically(self):
+    def test_later_layer_collision_and_touch_share_an_interface(self):
         for final_size in (0.5, 0.75):
             with self.subTest(final_size=final_size):
-                mesh = _cell_mesh(_block() | _block(8, 0))
-                snapshot = self._snapshot(mesh)
-                with self.assertRaises(QuadLayerError):
-                    generate_full_adaptive_mesh(mesh, [0.5, final_size],
-                                                outer_outline=_rectangle(-4, -4, 10, 6))
-                self.assert_unchanged(mesh, snapshot)
+                result = self.run_full(_cell_mesh(_block() | _block(8, 0)), [0.5, final_size],
+                                       _rectangle(-4, -4, 10, 6))
+                self.assertTrue(all(result.layer_outlines[0]))
+                self.assertEqual(result.layer_outlines[1], [[], []])
+                self.assertTrue(all(chains for chains in result.front_chains[1]))
 
-    def test_hole_collapse_fails_atomically(self):
+    def test_filled_hole_stops_growing(self):
         mesh = _cell_mesh(_block(width=8, height=8) - _block(3, 3, 2, 2))
-        snapshot = self._snapshot(mesh)
-        with self.assertRaises(QuadLayerError):
-            generate_full_adaptive_mesh(mesh, [0.25, 0.5], outer_outline=_rectangle(-3, -3, 7, 7))
-        self.assert_unchanged(mesh, snapshot)
+        result = self.run_full(mesh, [0.25, 0.5], _rectangle(-3, -3, 7, 7))
+        hole, = [d["boundary_index"] for d in result.diagnostics["boundaries"] if d["kind"] == "hole"]
+        self.assertEqual(result.front_chains[1][hole], [])
 
-    def test_outer_crossing_after_successful_first_layer_is_atomic(self):
-        mesh = _cell_mesh(_block())
-        snapshot = self._snapshot(mesh)
-        with self.assertRaises(QuadLayerError):
-            generate_full_adaptive_mesh(mesh, [0.5, 0.5], outer_outline=_rectangle(-0.75, -0.75, 2.75, 2.75))
-        self.assert_unchanged(mesh, snapshot)
+    def test_growth_past_wall_ends_on_wall(self):
+        result = self.run_full(_cell_mesh(_block()), [0.5, 0.5],
+                               _rectangle(-0.75, -0.75, 2.75, 2.75))
+        self.assertTrue(result.layer_outlines[0][0])
+        self.assertEqual(result.front_chains[1][0], [])
 
     def test_odd_source_boundaries_are_rejected_before_global_generation(self):
         outer = np.array([[0, 0], [6, 0], [6, 6], [0, 6], [0, 3]], dtype=float)
@@ -372,11 +374,17 @@ class FullAdaptiveMeshTests(unittest.TestCase):
     def test_fixed_boundary_failure_rolls_back_global_and_previous_layers(self):
         mesh = _cell_mesh(_block())
         snapshot = self._snapshot(mesh)
-        with patch("mesher.mesh2d.adapter._full._generate_layer_adaptive_mesh",
-                   side_effect=QuadLayerError("injected fixed boundary failure")) as fixed_layer:
+        from mesher.mesh2d.adapter.layer._mesher import _generate_layer_adaptive_mesh
+
+        def fail_final(*args, **kwargs):
+            if kwargs.get("fixed_outer_boundary"):
+                raise QuadLayerError("injected fixed boundary failure")
+            return _generate_layer_adaptive_mesh(*args, **kwargs)
+
+        with patch("mesher.mesh2d.adapter._full._generate_layer_adaptive_mesh", side_effect=fail_final) as build:
             with self.assertRaises(QuadLayerError):
                 generate_full_adaptive_mesh(mesh, [0.5, 0.75], outer_outline=_rectangle(-3, -3, 5, 5))
-        fixed_layer.assert_called_once()
+        self.assertEqual(build.call_count, 2)
         self.assert_unchanged(mesh, snapshot)
 
 

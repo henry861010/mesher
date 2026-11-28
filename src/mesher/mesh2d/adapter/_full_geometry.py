@@ -38,6 +38,8 @@ class ComplementDomain:
 
 def section_outline_points(plan) -> np.ndarray:
     """Collect the complete planned front, including all section seam anchors."""
+    if plan.front_anchors is not None:
+        return _orthogonal_front(plan.front_anchors.copy())
     front = np.asarray(plan.front)
     origin = front[0]
     scale = float(np.max(np.ptp(front, axis=0)))
@@ -304,3 +306,27 @@ def complement_domains(topology, fronts) -> list[ComplementDomain]:
                                         [np.array(fronts[index], dtype=float, copy=True)
                                          for index in children]))
     return domains
+
+
+def _edges(loop):
+    return {tuple(sorted((int(a), int(b))))
+            for a, b in zip(loop, np.roll(loop, -1))}
+
+
+def _interface_ids(mesh, outline, global_mesh, global_ids, *, interface_xy=None):
+    """Map only an explicitly paired interface, with exact canonical XY values."""
+    local_ids = np.asarray(outline, dtype=np.int64)
+    if len(local_ids) != len(global_ids):
+        raise ValueError("adaptive and global interfaces have different node counts")
+    xy = mesh.nodes[local_ids, :2] if interface_xy is None else interface_xy
+    lookup = {tuple(point): int(node) for node, point in zip(local_ids, xy)}
+    if len(lookup) != len(local_ids):
+        raise ValueError("an interface has duplicate node coordinates")
+    try:
+        mapped = np.asarray([lookup[tuple(global_mesh.nodes[node, :2])]
+                             for node in global_ids], dtype=np.int64)
+    except KeyError as error:
+        raise ValueError("adaptive and global interface coordinates differ") from error
+    if len(np.unique(mapped)) != len(local_ids) or _edges(mapped) != _edges(local_ids):
+        raise ValueError("adaptive and global interface edge cycles differ")
+    return mapped

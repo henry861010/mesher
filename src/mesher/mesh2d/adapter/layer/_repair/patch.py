@@ -15,6 +15,7 @@ from ...unit.build_unit_1_1_x_y import _validate_patch
 from .._geometry import BoxIndex, area, area_epsilon, cross, on_segment, point_location, segment_contacts
 from .._limits import ElementLimitExceeded, check_element_limit
 from .._construction.patch import _four_sided_units
+from .._pattern_index import PatternFrame
 from .._patterns import pattern_contacts, union_patterns
 from .._types import QuadLayerError
 from .._construction.units import CoordinatePool
@@ -117,7 +118,9 @@ def _pattern_geometry(source, patterns, tol, free_boundary=None):
         free_boundary = source[[-1, 0]]
     polygon = np.vstack((source, free_boundary[1:-1]))[:, :2]
     chords, anchors, used_ids = [], list(free_boundary), set()
-    for pattern in union_patterns(patterns, tol):
+    merged = (patterns.merged_near(polygon) if isinstance(patterns, PatternFrame)
+              else union_patterns(patterns, tol))
+    for pattern in merged:
         events = [(pattern.lo, pattern.point(pattern.lo)),
                   (pattern.hi, pattern.point(pattern.hi))]
         for a, b in zip(polygon, np.roll(polygon, -1, axis=0)):
@@ -391,8 +394,48 @@ def _build_faces(points, source_ids, mouth, faces, free, counts, tol, limit, cac
     return nodes, quads, original, mouth_ids, records, face_records
 
 
+def _constrained_repair(source, mouth, patterns, boundary_size, max_size, ratio, tol, limit):
+    """Fill a repair containing interior hard lines with the layer's face builder."""
+    from ....generators._canonical import canonical_geometry
+    from ..._constrained import build_constrained_region
+    from .._patterns import occupied_intervals
+
+    lengths = np.linalg.norm(np.diff(mouth[:, :2], axis=0), axis=1)
+    counts = [max(1, round(float(length / boundary_size))) for length in lengths]
+    check_element_limit((len(source) + sum(counts)) // 2 - 1, limit,
+                        stage="slot_repair_count_preflight", count_kind="lower_bound")
+    free = np.concatenate([np.linspace(a, b, count + 1)[1:] for a, b, count
+                           in zip(mouth, mouth[1:], counts)])
+    polygon = np.vstack((source, free[:-1]))[:, :2]
+    boundary, _, guides = canonical_geometry(polygon, pattern_lines=[p.points for p in patterns],
+                                             tolerance=tol)
+    patch = build_constrained_region(
+        boundary, fixed_chains=[boundary[:len(source)]], pattern_lines=guides,
+        element_size=max_size, min_expand_ratio=ratio, tolerance=tol, max_added_elements=limit)
+    loop = patch.outer_outline
+    nodes = patch.mesh.nodes.copy()
+    lookup = {tuple(nodes[i, :2]): i for i in loop}
+    ids = np.asarray([lookup[tuple(point)] for point in boundary[:len(source)]], dtype=np.int64)
+    index = int(np.flatnonzero(loop == ids[0])[0])
+    if loop[(index + 1) % len(loop)] != ids[1]:
+        loop = loop[::-1]
+        index = len(loop) - index - 1
+    loop = np.roll(loop, -index)
+    if not np.array_equal(ids, loop[:len(ids)]):
+        _fail("a constrained repair would split a frozen edge", patterns=True)
+    nodes[ids] = source
+    mouth_ids = np.r_[loop[len(ids)-1:], ids[0]]
+    cells = nodes[patch.mesh.elements, :2]
+    candidates = patterns.nearby(polygon) if isinstance(patterns, PatternFrame) else patterns
+    used = sorted({i for p in candidates if occupied_intervals(p, cells, tol) for i in p.ids})
+    info = {"pattern_ids": used, "boundary_element_size": boundary_size,
+            "max_element_size": max_size, **patch.diagnostics}
+    return RepairPatch(nodes, patch.mesh.elements, ids, mouth_ids, info, nodes[loop].copy())
+
+
 def build_repair_patch(source_chains, patterns, h, tol, *, max_added_elements=None,
-                       repair_max_element_size=None, free_boundary=None, numeric_tol=0.):
+                       repair_max_element_size=None, free_boundary=None, numeric_tol=0.,
+                       min_expand_ratio=None):
     """Fill frozen source chains and a free closing boundary.
 
     Coordinates are normalized XYZ; source endpoints and every old segment are
@@ -426,7 +469,13 @@ def build_repair_patch(source_chains, patterns, h, tol, *, max_added_elements=No
     boundary_min = len(source) - 1 + len(free_boundary) - 1
     check_element_limit((boundary_min + 1) // 2 - 1, max_added_elements,
                         stage="slot_repair_count_preflight", count_kind="lower_bound")
-    chords, anchors, pattern_ids = _pattern_geometry(source, patterns, tol, free_boundary)
+    try:
+        chords, anchors, pattern_ids = _pattern_geometry(source, patterns, tol, free_boundary)
+    except QuadLayerError as error:
+        if not min_expand_ratio or error.code != "unsupported_pattern_layout":
+            raise
+        return _constrained_repair(source, free_boundary, patterns, boundary_size, max_size,
+                                   min_expand_ratio, tol, max_added_elements)
     points, source_ids, mouth, faces, free, pattern_edges = _face_graph(
         source, chords, anchors, tol, free_boundary)
     errors, cache, failures = [], {}, []

@@ -41,9 +41,11 @@ def prepare_fixed_boundary(plan, data):
 
     # Corner/dense mapping must consume existing contacts, and patterns must
     # already meet anchors. Any unlisted contact would split a frozen edge.
-    points = np.concatenate([section.outer_boundary[:-1]
-                             for section in plan.sections
-                             if len(section.outer_boundary) > 1])
+    points = plan.front_anchors
+    if points is None:
+        points = np.concatenate([section.outer_boundary[:-1]
+                                 for section in plan.sections
+                                 if len(section.outer_boundary) > 1])
     _cyclic_order(points, anchors, tol, stage="fixed_boundary_plan")
     data.update(fixed_outer_boundary=True, fixed_outline_world=world)
 

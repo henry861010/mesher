@@ -102,23 +102,20 @@ class LinePolicyInputTests(unittest.TestCase):
 
     def test_full_forwards_only_to_intermediate_layers(self):
         mesh, _ = self.fixture()
-        with (patch.object(_full, "generate_layer_adaptive_mesh",
-                           wraps=_full.generate_layer_adaptive_mesh) as ordinary,
-              patch.object(_full, "_generate_layer_adaptive_mesh",
-                           wraps=_full._generate_layer_adaptive_mesh) as fixed):
+        with patch.object(_full, "_generate_layer_adaptive_mesh",
+                          wraps=_full._generate_layer_adaptive_mesh) as build:
             result = generate_full_adaptive_mesh(
                 mesh, [0.5, 0.5], outer_outline=[[-3, -3], [5, -3], [5, 5], [-3, 5]],
                 max_transition_count=np.int32(3), min_size_ratio=np.float64(0.6),
                 max_size_ratio=np.float32(1.125))
-        ordinary.assert_called_once()
-        self.assertEqual(ordinary.call_args.kwargs["max_transition_count"], 3)
-        self.assertEqual(ordinary.call_args.kwargs["min_size_ratio"], 0.6)
-        self.assertEqual(ordinary.call_args.kwargs["max_size_ratio"], 1.125)
+        ordinary, fixed = build.call_args_list
+        self.assertEqual(ordinary.kwargs["max_transition_count"], 3)
+        self.assertEqual(ordinary.kwargs["min_size_ratio"], 0.6)
+        self.assertEqual(ordinary.kwargs["max_size_ratio"], 1.125)
         self.assertEqual(result.diagnostics["max_size_ratio"], 1.125)
-        fixed.assert_called_once()
-        self.assertIs(fixed.call_args.kwargs["fixed_outer_boundary"], True)
-        self.assertNotIn("max_transition_count", fixed.call_args.kwargs)
-        self.assertNotIn("min_size_ratio", fixed.call_args.kwargs)
+        self.assertIs(fixed.kwargs["fixed_outer_boundary"], True)
+        self.assertNotIn("max_transition_count", fixed.kwargs)
+        self.assertNotIn("min_size_ratio", fixed.kwargs)
         self.assertEqual(result.diagnostics["max_transition_count"], 3)
         self.assertEqual(result.diagnostics["min_size_ratio"], 0.6)
         self.assertIs(result.diagnostics["line_policy_active"], True)

@@ -367,9 +367,11 @@ must have an even number of segments, since a preserved odd cycle cannot bound
 a completely filled Quad4 mesh. Source outlines follow the single-layer
 near-axis constraints. The global outer outline and finite patterns must be
 axis aligned. Patterns also retain the single-layer restrictions below.
-Touching or overlapping regions, boundary crossings, premature hole collapse,
-and infeasible fixed interfaces raise `QuadLayerError`; no sizes or layer
-counts are silently adjusted. One `tolerance` policy (default absolute `0.001`)
+Growth ends at the domain wall. When opposing fronts meet, their shared region
+is meshed once. Eligible narrow channels connect the two sampled boundaries
+with one row of Quad4s. A filled hole stops growing. Parallel guides influence
+expansion only over the part of their projection visible through free space.
+These contact rules apply for all values of `min_expand_ratio`. Infeasible fixed interfaces raise `QuadLayerError`. One `tolerance` policy (default absolute `0.001`)
 passes through planning, support canonicalization, global meshing, and final
 interface validation. Each underlying call retains its one-million-element
 limit. Use an explicit positive `GeometryTolerance` when changing model units;
@@ -377,7 +379,14 @@ KOZ width or mesh size never silently reduces the policy. Source coordinates and
 IDs remain fixed, and incompatible near-coincident fixed constraints fail.
 
 `FullAdaptiveMeshResult.layer_outlines` is indexed by layer, original boundary,
-then node ID. Each boundary is a complete flat loop with implicit closure. Boundary order follows the initial
+then node ID. A single complete front has implicit closure. A clipped, split
+or exhausted front has an empty entry. `result.front_chains[layer][boundary]`
+contains all remaining chains, each with ordered `nodes` and a `closed` flag.
+Subsequent layers advance only from these free edges. Contact patches share
+one sampling of each interface and report `line_policy_active=False`. The
+ordinary LINE spacing bounds apply to separately resampled layers. Local
+face sizing in a contact patch uses the achieved clearance and the transition cap.
+Boundary order follows the initial
 `EditorMesh2D.outlines()` result. `diagnostics["boundaries"]` records
 the exterior/hole kind and parent index; `diagnostics["layers"]` and
 `diagnostics["global_regions"]` retain construction diagnostics. Error and
@@ -447,6 +456,21 @@ resolution requirements as `element_size`.
 `tolerance` limits transverse deviation as an absolute distance, independent
 of logical edge length. The new front is axis aligned; source coordinates never
 move. Angular controls such as `dense_mapping_angle` retain their own units.
+
+All three adapter entry points accept `min_expand_ratio=None`. A positive
+value skips the nearest reachable parallel guide when its distance from the
+current origin is less than `min_expand_ratio * element_size`. Each skipped
+guide stays in the mesh and becomes the next search origin. Every search
+uses the same reach, `effective_expansion_size * expand_ratio`. Snap to the
+first reachable guide at or above the skip threshold. If none is in reach,
+advance one effective expansion size from the current origin.
+For a target of 1000, a skip ratio of 0.5 and only two hard guides at
+offsets 50 and 480, the front is at 1480. Narrow rows target
+tangential spacing of at most their width divided by the ratio. Frozen
+source edges and specified interfaces retain their nodes. `None` and zero
+use the original snap policy. Single-layer diagnostics include the achieved
+band widths and element aspect ratios. In a full mesh, the physical domain or
+an opposing front can limit the available width.
 
 Both entry points accept `outline_o=None`. Supply a one-dimensional integer
 node-ID loop referencing `mesh.nodes` to set the complete target boundary.

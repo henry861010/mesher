@@ -80,6 +80,7 @@ assert result.diagnostics['added_elements'] > 0
 | `fixed_outer_boundary` | `False` | Python／NumPy boolean | `True` 時禁止外框新增、刪除或移動節點 |
 | `expand_size` | `None` | 有限正長度或 `None` | 控制擴展厚度；`None` 取 `element_size` |
 | `expand_ratio` | `1.0` | 有限數值，≥1 | 搜尋平行 pattern 的距離範圍倍率 |
+| `min_expand_ratio` | `None` | 有限非負數或 `None` | 以元素尺寸為基準的跳線門檻倍率 |
 | `tolerance` | `GeometryTolerance(0.001)` | 有限正絕對距離或共用容差物件 | source 邏輯邊對軸向的實際偏離距離；與邊長無關、不移動 source |
 | `max_added_elements` | `1_000_000` | 正的 Python／NumPy 整數 | 本次 repair 與轉接新增 Quad4 的共同上限；等於上限可接受 |
 | `max_transition_count` | `20` | 正的 Python／NumPy 整數 | 可重採樣 LINE 的每條輸出邊最多承接幾條輸入邊，密集區的兩個 sublayer 各自套用 |
@@ -121,12 +122,37 @@ assert result.diagnostics['added_elements'] > 0
 | 元素預算、幾何、拓撲及 Quad4 驗證 | 全部適用 | 全部適用 |
 
 自動擴展時，基準長度為 `expand_size`，若為 `None` 則取 `element_size`。
-在有投影重疊的平行 pattern 中，最近正距離 `d` 若滿足
-`d ≤ 基準長度 × expand_ratio`，整條邏輯邊擴展到該 pattern；否則使用基準長度。
+每一側從來源邊沿法向尋找最近的可見平行 pattern，搜尋距離上限為 `基準長度 × expand_ratio`，含等於上限。沒有遮擋時，吸附作用於整條邏輯邊。局部受阻時，完整入口依可見區段分別推進。
 
-**repair 先於指定外框套用。** 即使有 `outline_o`，repair 的覆蓋判定仍使用擴展基準、
-`expand_ratio` 與 pattern。repair 完成後才以 `outline_o` 建立轉接；不相容時直接失敗，
-不會因指定外框再重做一次 repair。
+三個 adapter API 都接受 `min_expand_ratio`。省略、`None` 或 `0` 時，直接吸附搜尋範圍內最近的 pattern。正值啟用跳線，門檻為 `element_size × min_expand_ratio`。若最近的 pattern 距目前起點小於門檻，將它保留為內部網格邊，從該線以相同搜尋距離再找一次。遇到距離大於或等於門檻的線就貼齊。任一次搜尋落空，就從當次起點推進一個基準長度。
+
+例如下列設定的基準長度為 1000、門檻為 500。若只有距來源 50、480 的兩條平行線，先後遇到的間距為 50、430，兩條線都會跳過。接著從 480 搜尋落空，前緣位於 1480。其餘側面依自己的 pattern 與擴展基準決定位置。
+
+```python
+result = generate_layer_adaptive_mesh(
+    mesh, outline_i, element_size=1000,
+    pattern_lines=fillet_lines, min_expand_ratio=0.5,
+)
+bands = result.diagnostics.get("narrow_bands", [])
+aspect = result.diagnostics["quality"]["max_aspect_ratio"]
+```
+
+當 `min_expand_ratio` 為正，來源直邊到下一條可見平行硬線或指定外框的淨寬小於 `element_size × min_expand_ratio`（計入容差）時，優先將完整來源邊的兩端沿法向投影，一條來源邊生成一個 Quad4。外側繼承內側的切向間距，可以低於 `min_size_ratio × element_size` 或高於 `max_size_ratio × element_size`。例如格距 0.25 的來源到外框距離 0.1 時，直邊形成一排 `0.25 × 0.1` 的矩形。兩條直邊都投影到矩形外框時，外凸直角再用一格封口。長邊接到極窄帶時，元素的長寬比仍可能很高。
+
+有限硬線只接受投影完整落在線段上的來源邊。固定外框須與既有節點配對。未對齊的必留節點、硬線交點、錯位端點的共用接線或互相重疊的轉角會限制可直接映射的範圍。這些局部區域由受限分面器接合，保留指定節點和硬線。受限取樣仍可依帶寬 `d` 使用 `min(element_size, d / min_expand_ratio)` 作為局部目標。指定 `outline_o` 時，各側的 `narrow_bands` 記錄 `guide_offsets`、`target_width` 和 `available_width`。預覽的 `front_anchors` 提供最外圈的必要接點。
+
+`generate_full_adaptive_mesh` 在所有 `min_expand_ratio` 設定下都處理接觸。推進只能使用當層的可填空間，到達實體外框或已填區域就停止。搜尋平行 pattern 時，只計入前緣能沿法向抵達的部分。通道內的硬線仍須由網格邊覆蓋。
+
+相向前緣在本層尚有空隙時各自推進；相遇後共用接線。對稱、無可見硬線的通道在中央接合。若通道淨寬不超過兩側最短配對邊長，而且既有節點、端部與硬線允許，就用一排 Quad4 直接連接兩側。孔填滿後停止生長。
+
+`result.front_chains[layer][boundary]` 列出各段仍可生長的前緣，每段有 `nodes` 與 `closed`。單一完整環也保存在 `layer_outlines`。遇到外框而成為開鏈、分為多段、或已耗盡時，此處的 `layer_outlines` 項目為空。裁切區的 `diagnostics["layers"][layer][boundary]["edge_widths"]` 列出各側原定展寬及實際寬度。接觸區的界面由兩側共同取樣；這些區段使用局部尺寸及轉接數量上限，並以 `line_policy_active=False` 標示。一般 LINE 外框的間距政策適用於各自獨立重採樣的轉接層。
+
+若兩個來源以單排接合，兩側的 `contact_bridges` 都會記錄區域範圍、兩個來源與跨接元素數。`charged_to` 指出誰負擔這些元素的預算，整體數量只計一次。`diagnostics["layers"][layer][boundary]` 下的 `narrow_band_runs` 記錄該來源的窄帶接法。遇到障礙而改採共同建網的補槽或凹角，可在該來源的 `blocked_repairs` 查到原候選與阻擋原因。
+
+提供 `outline_o` 時，擴展基準、`expand_ratio` 與可見 pattern 仍決定哪些凹槽或凹角需要修補。
+每個候選補區都要通過既有材料與指定外框的檢查。修補完成後才以 `outline_o` 建立轉接。
+若修補或轉接需要與另一個 seed 共同建網，`plan_quad_sections` 與 `generate_layer_adaptive_mesh`
+會回報受阻原因。這種接合由 `generate_full_adaptive_mesh` 處理。
 
 一般及混合 LINE 優先參照內框接點的法向投影來決定外框節點。`element_size` 是目標間距。
 上下限可獨立設定，例如只給 `max_size_ratio=1` 時，外框間距至多為 `element_size`，沒有比例下限。
@@ -311,13 +337,13 @@ for loop in (outline_i, outline_o):
 
 ## 9. Repair、pattern、奇偶數與元素預算
 
-**Repair。** `repair_slots=True` 會先填補支援的槽口與覆蓋階梯轉角。
+**Repair。** `repair_slots=True` 會辨識本層推進觸及的 C／U 形槽與階梯凹角，檢查整個候選補區及其槽口，再選擇接法。空槽沿用槽口修補。若另一個 seed 位於補區內，完整入口會檢查其他可行槽口，必要時連同對向 seed 共同填補空域。外牆伸入補區時，接合以牆為界。單層入口與預覽只接受指定輪廓，必須跨 seed 建網時會回報錯誤。
 repair 邊界取樣以既有邊段長度中位數為目標，並以 `element_size` 為上限。
 預設內部目標逐層加倍至 `min(element_size, 4 × boundary_target)`。
 指定 `repair_max_element_size` 時，不能小於該 repair 的 boundary target，並仍受 `element_size` 截限。
 這不是每條元素邊的硬上限。若要保留嚴格單層流程，可設 `repair_slots=False`。
 
-**Pattern。** 支援沿邊界的有限線段，或從既有 source node 到對應外框的完整接線。
+**一般 LINE 模式的 pattern。** 支援沿邊界的有限線段，或從既有 source node 到對應外框的完整接線。
 不支援內部懸空端點、內部 T／X 交會、封閉 pattern loop 或切過凍結 source 邊段。
 固定模式要求所有必要的外框接點已存在於 `outline_o`；不能用附近點替代 pattern 的幾何位置。
 每段 pattern 的長度及端點距 source 包圍盒的 L∞ 距離，不得超過 source 最大 XY 跨距的一百萬倍。
@@ -339,6 +365,9 @@ repair 邊界取樣以既有邊段長度中位數為目標，並以 `element_siz
 | --- | --- |
 | `fixed_outer_boundary` | 本次是否鎖定外框 |
 | `line_policy_active` | 本層是否允許 LINE 重採樣，固定外框為 `False` |
+| `narrow_band_runs` | 窄帶各區段的來源與目標端點（`source_segment`、`target_segment`，模型座標）、目標類型 `target_kind`（`outline`／`pattern`／`seed`）、實際接法 `method`（`direct` 或 `constrained`）及原因 `reason` |
+| `narrow_band_runs[i]["edge_length_range"]` | 該區段目標邊長的實測最小、最大值，無可量測的完整目標邊時為 `None` |
+| `narrow_band_runs[i]["spacing_exception"]` | 直接映射的外框段沿用來源間距，且實際邊長超出指定 LINE 比例限制時為 `True` |
 | `max_transition_count`、`min_size_ratio`、`max_size_ratio` | 傳入並驗證後的值 |
 | `small_element_size`、`small_element_group_count`、`dense_mapping_angle` | 短邊長度、連續段數門檻與密集段映射角度 |
 | `dense_min_gap_ratio` | 相鄰密集段的最小保留間距比例 |

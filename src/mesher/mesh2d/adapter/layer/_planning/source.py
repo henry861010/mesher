@@ -8,7 +8,8 @@ from .....tolerance import GeometryToleranceError, resolve_tolerance, within_dis
 
 from ....model import Mesh2D, _validate_zero_z
 from .._geometry import BoxIndex, area, cross, intervals_cover, scaled_cell_edges, segment_contacts
-from .._old_mesh import old_edge_keys
+from .._old_mesh import old_pattern_geometry
+from .._pattern_index import PatternFrame, PatternIndex, record_work
 from .._patterns import (PATTERN_RANGE_LIMIT, AxisPattern, covered_intervals,
                          occupied_intervals, pattern_contacts)
 from .._types import QuadLayerError, UnmeshableDirectQuadLayout
@@ -135,7 +136,8 @@ def _pattern_contact_origin(mesh, data, *, fixed_frame):
         if np.any(points[:, axis] != support):
             continue
         local_support = data["xy"][ids[0], axis]
-        for j, pattern in enumerate(data["pattern_records"]):
+        for pattern in data["pattern_records"].nearby(data["xy"][ids]):
+            j, = pattern.ids
             if pattern.axis != along:
                 continue
             # Any alternate origin lies inside the source box (unit span).
@@ -341,23 +343,32 @@ def _prepare(mesh, outline_i, element_size, pattern_lines, expand_ratio, toleran
         if invalid.any():
             _fail("existing Quad4 elements must be nondegenerate and strictly convex",
                   element_index=int(np.flatnonzero(invalid)[0]))
-    patterns, world_patterns = _normalize_patterns(pattern_lines, origin, scale, tol, source)
-    pattern_records = tuple(AxisPattern.from_points(points, (i,))
-                            for i, points in enumerate(patterns))
+    if isinstance(pattern_lines, PatternIndex):
+        index = pattern_lines
+        normalized = None
+        if not index.frame_safe(origin, scale, tol):
+            normalized, _ = _normalize_patterns(index.lines, origin, scale, tol, source)
+    else:
+        normalized, world = _normalize_patterns(pattern_lines, origin, scale, tol, source)
+        index = PatternIndex(world)
+        record_work("physical_versions")
+        if index.frame_safe(origin, scale, tol):
+            normalized = None
+    pattern_records = PatternFrame(index, origin, scale, tol, normalized)
     world_source_supports = [float(np.max(mesh.nodes[chain, :2] @ normal))
-                             for chain, normal in zip(ids, normals)] if len(patterns) else []
+                             for chain, normal in zip(ids, normals)]
     data = dict(xy=xy, ids=ids, source=source, chains=chains, normals=normals,
-                directions=directions, frozen=frozen, patterns=patterns,
+                directions=directions, frozen=frozen,
                 pattern_records=pattern_records,
-                world_patterns=world_patterns, world_source_supports=world_source_supports,
-                h=h, expand_h=expand_h, world_expand_h=world_expand_h,
+                world_patterns=index.lines, world_source_supports=world_source_supports,
+                h=h, world_h=float(element_size), expand_h=expand_h, world_expand_h=world_expand_h,
                 ratio=ratio, tol=tol, numeric_tol=numeric_tol,
                 tolerance=policy, origin=origin, scale=scale)
     contact_origin = _pattern_contact_origin(mesh, data, fixed_frame=_frame is not None)
     if contact_origin is None:
         return data
     frame = dict(origin=contact_origin, scale=scale, tol=tol, numeric_tol=numeric_tol)
-    return _prepare(mesh, outline_i, element_size, pattern_lines, expand_ratio, policy,
+    return _prepare(mesh, outline_i, element_size, index, expand_ratio, policy,
                     expand_size=expand_size, _semantic_directions=_semantic_directions, _frame=frame)
 
 
@@ -367,7 +378,8 @@ def _validate_old_patterns(mesh, data):
         return
     frozen_points = xy[data["frozen"]]
     index = BoxIndex(frozen_points.min(axis=1), frozen_points.max(axis=1), tol)
-    for i, pattern in enumerate(patterns):
+    for pattern in patterns.nearby(frozen_points, extra=tol):
+        i, = pattern.ids
         for j in index.query(*pattern.bounds(tol)):
             c, d = frozen_points[j]
             if covered_intervals(pattern, frozen_points[j:j + 1], tol):
@@ -377,14 +389,30 @@ def _validate_old_patterns(mesh, data):
                     _fail("pattern would split a frozen source segment", "fixed_boundary_conflict", pattern_index=i)
     if not len(mesh.elements):
         return
-    cells = xy[mesh.elements]
-    cell_index = BoxIndex(cells.min(axis=1), cells.max(axis=1), tol)
-    keys = old_edge_keys(mesh.elements, data)
-    edge_points = xy[keys]
-    edge_index = BoxIndex(edge_points.min(axis=1), edge_points.max(axis=1), tol)
-    for i, pattern in enumerate(patterns):
+    snapshot = old_pattern_geometry(mesh, patterns, data["tolerance"].absolute)
+    data["old_edge_keys"] = snapshot.keys
+    data["old_boundary_edge_keys"] = snapshot.boundary
+    frame_key = (*data["origin"], data["scale"], tol)
+    data["_old_patterns_checked"] = True
+    if frame_key in snapshot.certified:
+        return
+
+    def in_bounds(points, lower, upper):
+        return points[np.all((points.max(axis=1) + tol >= lower)
+                             & (points.min(axis=1) - tol <= upper), axis=1)]
+
+    for i, (rows, edges) in snapshot.candidate_pairs(patterns.index).items():
+        pattern = patterns[i]
         lo, hi = pattern.bounds(tol)
-        required = occupied_intervals(pattern, cells[cell_index.query(lo, hi)], tol)
-        covering = covered_intervals(pattern, edge_points[edge_index.query(lo, hi)], tol)
+        cells = in_bounds(xy[mesh.elements[rows]], lo, hi)
+        if not len(cells):
+            continue
+        record_work("old_coverage_checks")
+        required = occupied_intervals(pattern, cells, tol)
+        if not required:
+            continue
+        lines = in_bounds(xy[snapshot.keys[edges]], lo, hi)
+        covering = covered_intervals(pattern, lines, tol)
         if not intervals_cover(required, covering, tol):
             _fail("pattern cuts through an existing element", "fixed_boundary_conflict", pattern_index=i)
+    snapshot.certified.add(frame_key)
