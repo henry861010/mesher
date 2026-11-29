@@ -1,6 +1,7 @@
 """Distance, area and cache regressions from the November adapter audit."""
 
 import unittest
+from itertools import product
 from unittest.mock import patch
 
 import numpy as np
@@ -8,7 +9,9 @@ import numpy as np
 from mesher import Mesh2D
 from mesher.mesh2d.adapter import (QuadLayerError, generate_layer_adaptive_mesh,
                                   plan_quad_sections)
-from mesher.mesh2d.adapter.layer._geometry import segment_contacts
+from mesher.mesh2d.adapter.layer import _validation
+from mesher.mesh2d.adapter.layer._geometry import BoxIndex, segment_contacts
+from mesher.mesh2d.adapter.layer._types import UnmeshableDirectQuadLayout
 from mesher.mesh2d.adapter.layer._validation import _edge_conflicts
 from mesher.mesh2d.adapter.layer._construction import units
 
@@ -81,13 +84,71 @@ class SegmentContactTests(unittest.TestCase):
                            [[0., 0.], [.5, 0.]],  # shared endpoint + overlap
                            [[0., 0.], [1., 0.]],  # same topological edge
                            [[.5, 0.], [.5, 1.]],  # hanging node
-                           [[0., 0.], [0., 1.]]]) # coordinate-only endpoint
-        ids = np.array([[0, 2], [0, 3], [0, 1], [4, 5], [6, 7]])
-        np.testing.assert_array_equal(_edge_conflicts(np.array([0, 1]), edge, ids, others, .001),
-                                      [False, True, False, True, True])
+                           [[0., 0.], [0., 1.]],  # coordinate-only endpoint
+                           [[1., 0.], [2., 0.]],  # valid continuation
+                           [[.5, -1.], [.5, 1.]],  # crossing
+                           [[1., 0.], [2., 0.]]])  # continuation with distinct node IDs
+        ids = np.array([[0, 2], [0, 3], [0, 1], [4, 5], [6, 7], [1, 8], [9, 10], [11, 12]])
+        for allow in (False, True):
+            result = _edge_conflicts(np.array([0, 1]), edge, ids, others, .001,
+                                     allow_axis_continuations=allow)
+            np.testing.assert_array_equal(result, [False, True, False, True, True, False, True, True])
         contacts = segment_contacts(*edge, *others[1], .001)
         self.assertEqual(len(contacts), 2)
         np.testing.assert_allclose(contacts, [[0, 0], [.5, 0]])
+
+    def test_axis_continuation_is_proved_in_either_order(self):
+        points = np.array([[-2., 1.], [0., 1.], [.25, 1.]])
+        for vertical, swap, reverse_first, reverse_second in product((False, True), repeat=4):
+            xy = points[:, ::-1] if vertical else points
+            first, second = np.array([0, 1]), np.array([1, 2])
+            if swap:
+                first, second = second, first
+            if reverse_first:
+                first = first[::-1]
+            if reverse_second:
+                second = second[::-1]
+            args = first, xy[first], second[None], xy[second][None], .001
+            with self.subTest(first=first, second=second, vertical=vertical), patch.object(
+                    _validation, "segment_relations", wraps=_validation.segment_relations) as relations:
+                np.testing.assert_array_equal(_edge_conflicts(*args), [False])
+                relations.assert_called_once()
+                relations.reset_mock()
+                np.testing.assert_array_equal(_edge_conflicts(*args, allow_axis_continuations=True), [False])
+                relations.assert_not_called()
+
+    def test_one_ulp_incline_keeps_general_collinear_check(self):
+        y = 1.
+        points = np.array([[-1., y - np.spacing(y)], [0., y], [1., np.nextafter(y, np.inf)]])
+        for allow in (False, True):
+            with patch.object(_validation, "segment_relations", wraps=_validation.segment_relations) as relations:
+                result = _edge_conflicts(np.array([0, 1]), points[:2], np.array([[1, 2]]),
+                                         points[None, 1:], .001, allow_axis_continuations=allow)
+                np.testing.assert_array_equal(result, [False])
+                relations.assert_called_once()
+
+    def test_continuations_preserve_first_conflict_and_short_edge_priority(self):
+        tol = .125
+        keys = np.array([[0, 1], [1, 2], [3, 4], [5, 6], [1, 7]])
+        old_keys = np.empty((0, 2), dtype=int)
+        old_edges = np.empty((0, 2, 2))
+        old_index = BoxIndex(np.empty((0, 2)), np.empty((0, 2)), tol)
+        for length in (0., np.nextafter(tol, 0.), tol, np.nextafter(tol, np.inf)):
+            points = np.array([[-1., 0.], [0., 0.], [2., 0.], [-.5, 0.], [-.5, 1.],
+                               [-.75, -1.], [-.75, 1.], [length, 0.]])
+            edges = points[keys]  # continuation, T-junction, crossing, then a potentially short edge
+            index = BoxIndex(edges.min(axis=1), edges.max(axis=1), tol)
+            for allow in (False, True):
+                with self.subTest(length=length, allow=allow):
+                    with self.assertRaises(UnmeshableDirectQuadLayout) as ctx:
+                        _validation._check_edge_geometry(keys, edges, old_keys, old_edges, index, old_index,
+                                                         tol, allow_axis_continuations=allow)
+                    self.assertEqual(ctx.exception.code, "unmeshable_direct_quad_layout")
+                    if length <= tol:
+                        self.assertEqual(str(ctx.exception), "mesh contains a zero-length geometric edge")
+                        self.assertEqual(ctx.exception.context, {})
+                    else:
+                        self.assertEqual(ctx.exception.context, {"edges": ([0, 1], [3, 4])})
 
 
 class LayerAuditTests(unittest.TestCase):

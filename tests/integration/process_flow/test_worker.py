@@ -88,6 +88,20 @@ def _adapter_fixture(*, touches_boundary=False):
     return structure, [control]
 
 
+def _adapter_near_wall(seed_size):
+    structure, controls = _adapter_fixture()
+    controls[0]["region"]["min"]["x"] = 0.5
+    controls[0]["region"]["max"]["x"] = 4
+    controls[0]["elementSize"] = seed_size
+    return structure, controls
+
+
+def _progress_events(result):
+    prefix = "PROCESS_FLOW_PROGRESS "
+    return [json.loads(line[len(prefix):]) for line in result.stderr.splitlines()
+            if line.startswith(prefix)]
+
+
 class WorkerIntegrationTests(unittest.TestCase):
     def _run_worker(
         self,
@@ -163,9 +177,7 @@ class WorkerIntegrationTests(unittest.TestCase):
             self.assertIn("set_count=3", cdb)
             for name in ("fix_x", "fix_y", "fix_z"):
                 self.assertIn(f'"{name}",node,', cdb)
-            prefix = "PROCESS_FLOW_PROGRESS "
-            events = [json.loads(line[len(prefix):]) for line in result.stderr.splitlines()
-                      if line.startswith(prefix)]
+            events = _progress_events(result)
             started = next(event for event in events
                            if event.get("stage") == "writing_output" and event["event"] == "stage.started")
             self.assertEqual(started["total"], 152)
@@ -237,9 +249,7 @@ class WorkerIntegrationTests(unittest.TestCase):
                     result = self._run_worker(input_path, output_path)
                     self.assertEqual(result.returncode, 1)
                     self.assertEqual(result.stdout, "")
-                    prefix = "PROCESS_FLOW_PROGRESS "
-                    events = [json.loads(line[len(prefix):]) for line in result.stderr.splitlines()
-                              if line.startswith(prefix)]
+                    events = _progress_events(result)
                     error = next(event for event in events if event["event"] == "error")
                     self.assertEqual(error["stage"], "boundary_selection")
                     self.assertEqual(error["data"]["code"], "fixed_constraint_conflict")
@@ -409,12 +419,32 @@ class WorkerIntegrationTests(unittest.TestCase):
             self.assertEqual(output_path.read_bytes(), b"previous-complete-output")
             self.assertEqual(list(Path(temp_dir).glob(".mesh.cdb.*.tmp")), [])
 
-    def test_adapter_runtime_failure_preserves_output_and_reports_control_context(self):
-        structure, controls = _adapter_fixture()
-        # The seed is strictly interior, but its one-unit transition reaches
-        # the domain boundary and fails inside the real adapter backend.
-        controls[0]["region"]["min"]["x"] = 0.5
-        controls[0]["region"]["max"]["x"] = 4
+    def test_worker_exports_adapter_when_final_front_reaches_wall(self):
+        structure, controls = _adapter_near_wall(seed_size=0.2)
+        with tempfile.TemporaryDirectory() as directory:
+            input_path = Path(directory) / "geometry.json"
+            output_path = Path(directory) / "mesh.cdb"
+            input_path.write_text(json.dumps(structure), encoding="utf-8")
+            result = self._run_worker(input_path, output_path, controls=controls, region_meshing="adapter")
+
+            self.assertEqual(result.returncode, 0, result.stderr)
+            metadata = json.loads(result.stdout)
+            completions = [event["data"] for event in _progress_events(result)
+                           if event.get("data", {}).get("operation") == "adapter_completion"]
+            self.assertEqual(len(completions), 1)
+            # Extruding this single layer creates one solid per completed quad.
+            self.assertGreater(metadata["elementCount"], 0)
+            self.assertEqual(completions[0]["element2DCount"], metadata["elementCount"])
+            sections = {}
+            for block in output_path.read_text(encoding="utf-8").split("\n*")[1:]:
+                header, *rows = block.strip().splitlines()
+                sections[header.split(",")[0]] = rows
+            self.assertEqual(len(sections["NODES"]), metadata["nodeCount"])
+            self.assertEqual(len(sections["ELEMENTS"]), metadata["elementCount"])
+
+    def test_intermediate_layer_wall_contact_preserves_output_and_reports_control_context(self):
+        # The first intermediate target is 0.5, exactly the clearance to the wall.
+        structure, controls = _adapter_near_wall(seed_size=0.1)
         for previous in (None, b"previous-complete-output"):
             with self.subTest(existing_output=previous is not None), tempfile.TemporaryDirectory() as temp_dir:
                 input_path = Path(temp_dir) / "geometry.json"
@@ -429,18 +459,17 @@ class WorkerIntegrationTests(unittest.TestCase):
 
                 self.assertEqual(result.returncode, 1)
                 self.assertEqual(result.stdout, "")
-                prefix = "PROCESS_FLOW_PROGRESS "
-                events = [json.loads(line[len(prefix):]) for line in result.stderr.splitlines()
-                          if line.startswith(prefix)]
+                events = _progress_events(result)
                 self.assertIn(("stage.started", "building_2d_mesh"),
                               [(event["event"], event["stage"]) for event in events])
                 self.assertFalse(any(event["stage"] == "writing_output" for event in events))
                 diagnostic = result.stderr.rstrip().splitlines()[-1]
                 self.assertIn("3D_REGION adapter (controls[0] ('Fine focus'))", diagnostic)
-                self.assertIn("code=topology_change", diagnostic)
-                self.assertIn("context=", diagnostic)
-                self.assertIn("'stage': 'final_front_validation'", diagnostic)
-                self.assertIn("'region_sources'", diagnostic)
+                self.assertIn("code=unsupported_region", diagnostic)
+                self.assertIn("'stage': 'intermediate_validation'", diagnostic)
+                self.assertIn("'region_layer_index': 0", diagnostic)
+                sources = ["controls[0] ('Fine focus')"]
+                self.assertIn(f"'region_sources': {sources!r}", diagnostic)
                 if previous is None:
                     self.assertFalse(output_path.exists())
                 else:

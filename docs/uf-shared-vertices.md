@@ -26,8 +26,10 @@ Mesh sizing region 也使用同一個拓樸 helper，但維持原有 loops 必�
 
 ## 回歸與重現
 
-新增測試使用合成六顆 die，直接執行 kernel `apply_under_fill` 產生共點 `(10, 16)`。
-保留一個 UF body、兩個 loops；完整 UF 面積 360 µm²、厚度 6 µm、體積 2160 µm³。
+測試使用六顆合成 die，每顆底部有一個覆蓋 6 × 6 µm、厚 2 µm、密度 100% 的 joined SnAg bump。
+Kernel 的 `apply_under_fill` 在 die 之間生成一個 UF 多邊形，外環與孔洞共用頂點 `(10, 16)`。
+間隙 UF 面積為 360 µm²，厚度為 6 µm。完整模型中，base、SnAg、Si 與 UF 的材料體積分別為
+4096、432、1296 與 2160 µm³。
 測試核對每種材料的體積、XY 覆蓋、UF hole、不變的輸入資料，以及 worker CDB 讀回結果。
 Adapter 案例使用涵蓋共點的實際 refinement region，並檢查 `adapterRegions`，避免
 僅指定 adapter 但實際退回 grid。四種 symmetry 模式另以 grid 驗證裁切後體積與覆蓋。

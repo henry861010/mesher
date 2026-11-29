@@ -143,11 +143,19 @@ aspect = result.diagnostics["quality"]["max_aspect_ratio"]
 
 `generate_full_adaptive_mesh` 在所有 `min_expand_ratio` 設定下都處理接觸。推進只能使用當層的可填空間，到達實體外框或已填區域就停止。搜尋平行 pattern 時，只計入前緣能沿法向抵達的部分。通道內的硬線仍須由網格邊覆蓋。
 
-相向前緣在本層尚有空隙時各自推進；相遇後共用接線。對稱、無可見硬線的通道在中央接合。若通道淨寬不超過兩側最短配對邊長，而且既有節點、端部與硬線允許，就用一排 Quad4 直接連接兩側。孔填滿後停止生長。
+假設指定尺寸為 `[25, 125, 150]`。完成 25 後，若 A、B 的 125 前緣將相交，建網器先用 25 填兩區之間的空隙，保留兩側已完成的節點、邊及元素。A、B 合為一個前緣後，重新檢查該層的碰撞，再由一般 layer adaptive 建立 125 層，下一層才使用 150。若重新檢查時遇到 C，就依新前緣處理下一次合併。遠處區域依各自的前緣正常建層。
 
-`result.front_chains[layer][boundary]` 列出各段仍可生長的前緣，每段有 `nodes` 與 `closed`。單一完整環也保存在 `layer_outlines`。遇到外框而成為開鏈、分為多段、或已耗盡時，此處的 `layer_outlines` 項目為空。裁切區的 `diagnostics["layers"][layer][boundary]["edge_widths"]` 列出各側原定展寬及實際寬度。接觸區的界面由兩側共同取樣；這些區段使用局部尺寸及轉接數量上限，並以 `line_policy_active=False` 標示。一般 LINE 外框的間距政策適用於各自獨立重採樣的轉接層。
+第一層就碰撞時，修補目標取本層尺寸與兩側接合邊長中位數三者中的最小值。窄通道若有相容的取樣，可用一排 Quad4 跨接。兩側邊數不同時，以固定邊鏈建立局部全四邊形過渡，錯位端部可延伸至相鄰的既有點。候選須保留通過補區的指定硬線、產生正面積並通過介面檢查。無可行接法時，呼叫回報 `QuadLayerError`，原始網格保留。
 
-若兩個來源以單排接合，兩側的 `contact_bridges` 都會記錄區域範圍、兩個來源與跨接元素數。`charged_to` 指出誰負擔這些元素的預算，整體數量只計一次。`diagnostics["layers"][layer][boundary]` 下的 `narrow_band_runs` 記錄該來源的窄帶接法。遇到障礙而改採共同建網的補槽或凹角，可在該來源的 `blocked_repairs` 查到原候選與阻擋原因。
+到達外框後，該層只沿仍有空間的邊建網。遇到開鏈或當層無法建立一般環帶時，受限建網只填該前緣本層掃過的範圍。下一層重新判斷可使用的前緣。兩區沿同一面牆生長時，仍各自保有前緣，直到能在可填空間內相接。孔填滿後停止生長。最終層由剩餘空間的網格決定介面節點，因此不同區域的最終層取樣仍可能互相影響。
+
+| 想查看的資料 | 結果位置 |
+|---|---|
+| 每個實際前緣的原始區域、是否閉合、閉合環節點 | `diagnostics["active_fronts"][layer]` |
+| 每次合併的兩組來源、層號、修補尺寸、範圍、元素編號及品質 | `diagnostics["contact_events"]` 中的 `region_merge` |
+| 哪一層因外框或局部限制使用受限建網 | 同上，事件種類為 `constrained_layer` |
+| 各原始區域仍外露的邊鏈 | `front_chains[layer][boundary]`。單一閉合環也會儲存在 `layer_outlines` |
+| 單排跨接、窄帶建法、受阻的補槽或凹角 | `diagnostics["layers"][layer][boundary]` 的 `contact_bridges`、`narrow_band_runs`、`blocked_repairs` |
 
 提供 `outline_o` 時，擴展基準、`expand_ratio` 與可見 pattern 仍決定哪些凹槽或凹角需要修補。
 每個候選補區都要通過既有材料與指定外框的檢查。修補完成後才以 `outline_o` 建立轉接。

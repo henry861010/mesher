@@ -15,7 +15,8 @@ from ..generators import generate_rectilinear_mesh_optimal
 from ..generators._canonical import canonical_geometry
 from ..model import Mesh2D
 from ._contact import FrontChain
-from ._full_contact import mesh_contact_regions
+from ._local_layers import LocalLayers
+from ..editor import EditorMesh2D
 from ._full_sources import plan_layer_sources
 from .layer._planning.front import validate_min_expand_ratio
 from ._full_geometry import (_edges, _interface_ids, complement_domains, discover_boundaries,
@@ -199,7 +200,8 @@ def _validate_complete(mesh, source_nodes, source_elements, outer, outer_ids, *,
     cell_index = BoxIndex(cells.min(axis=1), cells.max(axis=1), tol)
     empty_index = BoxIndex(np.empty((0, 2)), np.empty((0, 2)), tol)
     _check_edge_geometry(keys, edge_points, np.empty((0, 2), dtype=np.int64),
-                         np.empty((0, 2, 2)), edge_index, empty_index, tol)
+                         np.empty((0, 2, 2)), edge_index, empty_index, tol,
+                         allow_axis_continuations=True)
     _check_overlaps(cells, np.empty((0, 4, 2)), cell_index, empty_index, tol)
     if len(patterns):
         records = [AxisPattern.from_points((line - outer[0]) / scale) for line in patterns]
@@ -275,8 +277,10 @@ def generate_full_adaptive_mesh(
     Sources must have convex CCW Quad4s, Z=0, and even boundary segment counts.
     Source boundaries follow the single-layer near-axis contract. The global
     outer outline is a simple axis-aligned XY loop, with optional closure.
-    Growing fronts that meet share an interface or a conforming single-row
-    strip. Growth stops at the outer wall and in a filled hole. Invalid input
+    Colliding fronts join across the gap at the preceding size, then retry the
+    current size as one front. At first contact on layer zero, the smaller
+    of the requested size and the two median lip pitches supplies the repair
+    size. Wall contact clips only the affected growth. Invalid input
     boundaries and infeasible fixed interfaces fail before the caller is updated.
 
     Patterns retain the existing layer constraints and become horizontal or
@@ -308,8 +312,7 @@ def generate_full_adaptive_mesh(
     inside the layer. Each skipped guide restarts the search with reach
     ``element_size * expand_ratio``. If no guide is in reach, advance one
     element size from the current origin. At a physical wall, growth terminates on the
-    wall. Opposing fronts share a conforming interface. Subsequent layers
-    advance only from free chains; a filled hole has no remaining chain.
+    wall. Subsequent layers advance only from free chains; a filled hole has no remaining chain.
 
     All work is staged privately. Success updates and returns the original mesh;
     any failure leaves both original arrays unchanged. QuadLayerError context
@@ -338,6 +341,8 @@ def generate_full_adaptive_mesh(
     outlines = topology.outlines
     layer_outlines, layer_diagnostics = [], []
 
+    events, active = [], []
+
     def finish(completed, outer_ids, front_chains, global_diagnostics):
         _call(lambda: _validate_complete(completed, source_nodes, source_elements, topology.outer_outline, outer_ids,
                                          patterns=patterns, tolerance=policy),
@@ -355,6 +360,7 @@ def generate_full_adaptive_mesh(
                             "kind": "exterior" if sign < 0 else "hole"}
                            for i, (parent, sign) in enumerate(zip(topology.parents, topology.signs))],
             "layers": layer_diagnostics, "global_regions": global_diagnostics,
+            "contact_events": events, "active_fronts": active,
             "added_nodes": completed.node_count - mesh.node_count,
             "added_elements": completed.element_count - mesh.element_count,
             "elapsed_seconds": perf_counter() - started}
@@ -366,20 +372,38 @@ def generate_full_adaptive_mesh(
     pattern_index = PatternIndex(patterns)
     record_work("physical_versions")
     front_chains = []
+    local = None
     for layer_index, size in enumerate(sizes):
-        sources = _call(lambda: plan_layer_sources(working, outlines, topology, size, pattern_index, ratio, floor),
-                        stage="contact_planning", layer_index=layer_index)
+        if local is None:
+            sources = _call(lambda: plan_layer_sources(working, outlines, topology, size, pattern_index, ratio, floor),
+                            stage="contact_planning", layer_index=layer_index)
+            if sources.contact:
+                options = dict(tolerance=policy, expand_ratio=ratio, min_expand_ratio=floor,
+                               max_transition_count=max_transition_count, pattern_lines=patterns,
+                               min_size_ratio=min_size_ratio, max_size_ratio=max_size_ratio,
+                               small_element_size=small_element_size, small_element_group_count=small_element_group_count,
+                               dense_mapping_angle=dense_mapping_angle, dense_min_gap_ratio=dense_min_gap_ratio)
+                local = LocalLayers(sources.mesh, sources.outlines, topology.outer_outline, pattern_index,
+                                    options, _build_prepared_layer)
+                local.initial_repairs = sources.repairs
+        if local is not None:
+            final = layer_index == len(sizes) - 1
+            previous = sizes[layer_index - 1] if layer_index else None
+            chains, details = _call(lambda: local.layer(size, previous, layer_index, final),
+                                    stage="local_layers", layer_index=layer_index)
+            front_chains.append(chains)
+            layer_outlines.append([c[0].nodes if len(c) == 1 and c[0].closed else [] for c in chains])
+            layer_diagnostics.append(details)
+            if not final:
+                continue
+            events.extend(local.events)
+            active.extend(local.active)
+            final_loops = EditorMesh2D.outlines(local.mesh)
+            if len(final_loops) != 1:
+                raise QuadLayerError("the completed mesh has unmatched interfaces", code="invalid_full_mesh",
+                                     stage="full_mesh_validation")
+            return finish(local.mesh, final_loops[0], front_chains, local.regions)
         working, outlines = sources.mesh, sources.outlines
-        if sources.contact:
-            completed, outer_ids, chains, details, regions = _call(lambda: mesh_contact_regions(
-                working, outlines, topology, sizes[layer_index:], pattern_index, ratio,
-                floor, max_transition_count, sources.repairs, layer_index, dense_size=small_element_size,
-                dense_count=small_element_group_count), stage="contact_meshing",
-                layer_index=layer_index)
-            layer_outlines.extend([[c[0].nodes if len(c) == 1 and c[0].closed else [] for c in layer]
-                                   for layer in chains])
-            layer_diagnostics.extend(details)
-            return finish(completed, outer_ids, front_chains + chains, regions)
         if layer_index == len(sizes) - 1:
             break
         current, diagnostics = [], []
@@ -400,6 +424,7 @@ def generate_full_adaptive_mesh(
                         layer_index=layer_index)
         outlines = current
         layer_outlines.append(current)
+        active.append([dict(boundary_indices=[i], closed=True, nodes=o) for i, o in enumerate(current)])
         front_chains.append([[FrontChain(o, True)] for o in current])
         layer_diagnostics.append(diagnostics)
 
@@ -478,6 +503,7 @@ def generate_full_adaptive_mesh(
         current.append(result.outline)
         diagnostics.append(result.diagnostics)
     layer_outlines.append(current)
+    active.append([dict(boundary_indices=[i], closed=True, nodes=o) for i, o in enumerate(current)])
     layer_diagnostics.append(diagnostics)
     completed, outer_ids = _call(lambda: _assemble(working, current, regions), stage="global_assembly")
     front_chains.append([[FrontChain(o, True)] for o in current])

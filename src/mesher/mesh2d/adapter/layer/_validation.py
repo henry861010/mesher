@@ -64,7 +64,21 @@ def _check_overlaps(new_cells, old_cells, new_index, old_index, tol):
                 )
 
 
-def _edge_conflicts(edge_ids, edge, other_ids, others, tol, represented=None):
+def _axis_continuation(a, b, c, d):
+    """Return whether two nondegenerate edges meet end to end on one axis."""
+    if a[1] == b[1] == c[1] == d[1]:
+        axis = 0
+    elif a[0] == b[0] == c[0] == d[0]:
+        axis = 1
+    else:
+        return False
+    lo, hi = sorted((a[axis], b[axis]))
+    other_lo, other_hi = sorted((c[axis], d[axis]))
+    return hi == other_lo or other_hi == lo
+
+
+def _edge_conflicts(edge_ids, edge, other_ids, others, tol, represented=None, *,
+                    allow_axis_continuations=False):
     """Crossings, overlaps and coordinate-only contacts lack shared topology."""
     if not len(others):
         return np.zeros(0, dtype=bool)
@@ -82,6 +96,10 @@ def _edge_conflicts(edge_ids, edge, other_ids, others, tol, represented=None):
     products = np.abs(u[0] * v[:, 1]) + np.abs(u[1] * v[:, 0])
     possible_overlap = np.abs(determinant) <= 8 * np.finfo(float).eps * products
     ids = np.flatnonzero(~identical & (~shared | possible_overlap))
+    if allow_axis_continuations and represented is None:
+        # For a shared node between disjoint interval interiors, that node is
+        # the entire intersection. Keep original indices for conflict reporting.
+        ids = [i for i in ids if not (shared[i] and _axis_continuation(a, b, c[i], d[i]))]
     conflicts = np.zeros(len(others), dtype=bool)
     if len(ids):
         exact = None
@@ -95,7 +113,7 @@ def _edge_conflicts(edge_ids, edge, other_ids, others, tol, represented=None):
 
 
 def _check_edge_geometry(new_keys, new_edges, old_keys, old_edges, new_index, old_index, tol,
-                         represented=None):
+                         represented=None, *, allow_axis_continuations=False):
     padding = tol
     if represented is not None:
         # Broad-phase rounding must not discard pairs whose represented world
@@ -109,14 +127,16 @@ def _check_edge_geometry(new_keys, new_edges, old_keys, old_edges, new_index, ol
         candidates = candidates[candidates > i]
         if len(candidates):
             bad = candidates[_edge_conflicts(new_keys[i], edge, new_keys[candidates],
-                                             new_edges[candidates], tol, represented)]
+                                             new_edges[candidates], tol, represented,
+                                             allow_axis_continuations=allow_axis_continuations)]
             if len(bad):
                 _failure("new mesh edges cross, overlap, or form a hanging node",
                          edges=(new_keys[i].tolist(), new_keys[int(bad[0])].tolist()))
         candidates = old_index.query(lower, upper)
         if len(candidates):
             bad = candidates[_edge_conflicts(new_keys[i], edge, old_keys[candidates],
-                                             old_edges[candidates], tol, represented)]
+                                             old_edges[candidates], tol, represented,
+                                             allow_axis_continuations=allow_axis_continuations)]
             if len(bad):
                 raise QuadLayerError(
                     "a new edge crosses or touches existing mesh without a shared node",

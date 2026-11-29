@@ -1,0 +1,612 @@
+"""Schedule independent layers, gap repairs and clipped free fronts on the working mesh."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from itertools import chain
+
+import numpy as np
+
+from ...tolerance import GeometryToleranceError
+from ..generators import generate_rectilinear_mesh_optimal
+from ..generators._canonical import canonical_geometry
+from ._constrained import build_constrained_region
+from ._contact import FrontChain, RegionGrowth, Side
+from ._contact_bridge import build_contact_patch
+from ._contact_quality import relax_interior
+from ._free_faces import Loop, Face, anchored_loop, attach, free_faces, grid_faces, key, pairs
+from ._full_contact import _patch_patterns, measure_runs
+from ._full_geometry import ComplementDomain, section_outline_points, _interface_ids
+from ._full_sources import _repair_reservations, _stage_sources
+from ._growth_space import GrowthSpace
+from ._merge_patch import build_join, candidates, runs, witnesses
+from ._quality import quad_shape
+from .layer._errors import layer_error
+from .layer._geometry import BoxIndex
+from .layer._limits import check_element_limit
+from .layer._mesher import _prepare_plan, _world_section_plan
+from .layer._pattern_index import PatternIndex
+from .layer._planning.front import _front, _requests_contact
+from .layer._types import QuadLayerError
+
+
+def members(loop):
+    return sorted({i for i in loop.owners if i is not None})
+
+
+def label_points(points, loops):
+    """Attribute new exposed edges to the nearest contributing source feature."""
+    owners = sorted({i for loop in loops for i in members(loop)})
+    if len(owners) == 1:
+        return [owners[0]] * len(points)
+    segments = [(o, tuple(p), tuple(q)) for loop in loops
+                for o, (p, q) in zip(loop.owners, pairs(list(loop.xy))) if o is not None]
+    return nearest_owners(points, segments)
+
+
+def nearest_owners(points, segments):
+    # Geometry breaks equal-distance ties independently of caller node ordering.
+    segments.sort(key=lambda s: (min(s[1:]), max(s[1:])))
+    a, b = (np.asarray([entry[i] for entry in segments]) for i in (1, 2))
+    delta = b-a
+    length = (delta*delta).sum(1)
+    labels = []
+    for point in points:
+        offset = point-a
+        u = np.clip((offset*delta).sum(1)/length, 0., 1.)
+        distance = np.square(offset-u[:, None]*delta).sum(1)
+        labels.append(segments[int(np.argmin(distance))][0])
+    return labels
+
+
+def split_chains(loop):
+    owners = loop.owners
+    starts = [i for i, owner in enumerate(owners) if owner is not None and owner != owners[i-1]]
+    if not starts:
+        if owners[0] is not None:
+            yield owners[0], FrontChain(loop.ids, True)
+        return
+    for start in starts:
+        idx = (start+1) % len(owners)
+        chain = [loop.ids[start], loop.ids[idx]]
+        while owners[idx] == owners[start]:
+            idx = (idx+1) % len(owners)
+            chain.append(loop.ids[idx])
+        yield owners[start], FrontChain(chain, False)
+
+
+def front_parts(loop, group_ids):
+    """A wall may bound a single void alongside several disconnected seeds."""
+    groups = {group_ids[o] for o in members(loop)}
+    if len(groups) <= 1:
+        return [loop] if groups else []
+    return [Loop(loop.xy, loop.ids, [o if o is not None and group_ids[o] == group else None
+                                     for o in loop.owners]) for group in sorted(groups)]
+
+
+def face_domain(face, group_ids):
+    loops = [*face.holes]
+    outer = None
+    if members(face.outer):
+        outer = len(loops)
+        loops.extend(front_parts(face.outer, group_ids))
+    domain = ComplementDomain(outer, face.outer.xy, tuple(range(len(face.holes))), [h.xy for h in face.holes])
+    return domain, loops
+
+
+def boundary_key(ids):
+    return frozenset(key(i, j) for i, j in pairs(ids))
+
+
+def fixed_segments(loop):
+    return [np.array([a, b]) for owner, (a, b) in zip(loop.owners, pairs(list(loop.xy))) if owner is not None]
+
+
+def name_edges(mesh, ids, sources, labels):
+    edges = list(pairs(ids))
+    xy = mesh.nodes[np.asarray(edges), :2].mean(axis=1)
+    labels.update((key(*e), o) for e, o in zip(edges, label_points(xy, sources)))
+
+
+@dataclass
+class Ordinary:
+    source: Loop
+    prepared: dict
+    target: np.ndarray | None = None
+    dense: dict | None = None
+    limited: set | None = None
+
+
+class LocalLayers:
+    def __init__(self, mesh, outlines, outer, patterns, options, build_layer):
+        self.mesh = mesh
+        self.outer, self.patterns, self.options = outer, patterns, options
+        self.policy = options['tolerance']
+        self.cap = options['max_transition_count']
+        self.floor, self.ratio = options['min_expand_ratio'], options['expand_ratio']
+        self.build_layer = build_layer
+        self.labels = {key(i, j): owner for owner, ids in enumerate(outlines) for i, j in pairs(ids)}
+        self.count = len(outlines)
+        self.group_ids = list(range(self.count))
+        self.events, self.active, self.regions = [], [], []
+        self.initial_repairs = None
+        self.oblique = set()
+
+    def faces(self):
+        return free_faces(self.mesh, self.outer, self.labels, self.patterns.lines, self.policy, self.oblique)
+
+    def local_error(self, error, loops):
+        # Internally, indices refer to current free-face loops; translate once.
+        ids = sorted({i for loop in loops for i in members(loop)})
+        error.context.pop('boundary_index', None)
+        error.context.update(boundary_indices=ids, layer_index=self.index, element_size=self.size)
+        return error
+
+    def try_join(self, face, previous):
+        domain, loops = face_domain(face, self.group_ids)
+        if len(loops) < 2:
+            return False
+        space = GrowthSpace(domain, self.policy)
+        events = witnesses(loops, space, self.size, self.patterns, self.ratio, self.floor, self.policy)
+        events = {pair: hits for pair, hits in events.items()
+                  if self.group_ids[members(loops[pair[0]])[0]] != self.group_ids[members(loops[pair[1]])[0]]}
+        if not events:
+            return False
+        layouts = (candidates(face, loops, events, self.policy.absolute, margin=margin) for margin in (0, 1))
+        failures, attempted = [], set()
+        for layout in chain.from_iterable(layouts):
+            if layout.perimeter in attempted:
+                continue
+            attempted.add(layout.perimeter)
+            a, b = layout.sources
+            sources = [loops[a], loops[b]]
+            try:
+                joined, edges, info = build_join(self.mesh, layout, self.patterns, previous, self.size,
+                                                 self.policy, self.cap)
+                labels = self.labels.copy()
+                for edge, owner in zip(edges, label_points(joined.nodes[edges, :2].mean(axis=1), sources)):
+                    labels[edge] = owner
+                # The topology check precedes committing any candidate or its diagnostics.
+                free_faces(joined, self.outer, labels, self.patterns.lines, self.policy)
+            except (QuadLayerError, GeometryToleranceError) as err:
+                if isinstance(err, GeometryToleranceError):
+                    err = layer_error(err)
+                if err.code in {'element_limit_exceeded', 'numeric_range_exceeded'}:
+                    raise self.local_error(err, sources)
+                failures.append(dict(code=err.code, message=str(err), source_groups=[members(s) for s in sources],
+                                     footprint=layout.perimeter, context=err.context))
+                continue
+            self.mesh, self.labels = joined, labels
+            groups = [{self.group_ids[o] for o in members(loop)} for loop in sources]
+            parents = [[o for o, group in enumerate(self.group_ids) if group in part] for part in groups]
+            owners = sorted(parents[0] + parents[1])
+            for owner in owners:
+                self.group_ids[owner] = owners[0]
+            info.update(kind='region_merge', boundary_indices=owners, layer_index=self.index,
+                        target_size=self.size, candidates_rejected=len(failures),
+                        source_groups=parents)
+            bridges, reports = info.pop('bridges'), info.pop('runs')
+            for bridge in bridges:
+                lo, hi = np.array(bridge["bounds"])
+                low_lip = (lo + hi) / 2
+                axis = int(np.argmax(np.ptp(layout.left, axis=0)))
+                low_lip[1-axis] = lo[1-axis]
+                charged, = label_points([low_lip], [sources[0]])
+                bridge.update(owners=owners, charged_to=charged)
+                for owner in owners:
+                    self.records[owner].setdefault('contact_bridges', []).append(bridge)
+            for _, side, report in reports:
+                for owner in members(loops[side]):
+                    self.records[owner].setdefault('narrow_band_runs', []).append(report)
+            self.events.append(info)
+            self.charge(sources, info['element_start'], info['element_end'], bridges)
+            return True
+        reachable = list(self.reachable_pairs(domain, loops, events))
+        if not reachable:
+            return False
+        affected = sorted({i for pair in reachable for i in pair})
+        point = events[reachable[0]][0][0]
+        raise self.local_error(QuadLayerError("no conforming gap-only join for the colliding fronts",
+                               code="unmeshable_contact", stage="contact_repair", point=point.tolist(),
+                               candidates=failures), [loops[i] for i in affected])
+
+    def charge(self, loops, start, end, bridges=()):
+        if end <= start:
+            return
+        cells = self.mesh.nodes[self.mesh.elements[start:end], :2]
+        group = sorted({owner for loop in loops for owner in members(loop)})
+        centers = cells[:, 0] + (cells - cells[:, :1]).mean(axis=1)
+        charges = np.asarray(label_points(centers, loops)) if len(group) > 1 else np.full(len(cells), group[0])
+        for bridge in bridges:
+            low, high = bridge["bounds"]
+            charges[np.all((centers > low) & (centers < high), axis=1)] = bridge["charged_to"]
+        aspect, jac = quad_shape(cells)
+        for owner in np.unique(charges):
+            selected = charges == owner
+            record = self.records[owner]
+            record["added_elements"] += int(np.count_nonzero(selected))
+            quality = record.setdefault("quality", {})
+            quality["max_aspect_ratio"] = max(quality.get(
+                "max_aspect_ratio", 1.), float(aspect[selected].max()))
+            quality["min_scaled_jacobian"] = min(quality.get(
+                "min_scaled_jacobian", 1.), float(jac[selected].min()))
+            quality["worst_score"] = max(quality["max_aspect_ratio"], 1 / quality["min_scaled_jacobian"])
+
+    def record_source_repairs(self, staged, closed, prepared, original_loops):
+        """Charge each accepted slot or corner once, even on a merged source."""
+        allocated = set()
+        for loop, data in zip(closed, prepared):
+            diagnostics = data["_repair_diagnostics"]
+            group = members(loop)
+            for blocked in diagnostics.get("blocked_repairs", ()):
+                causes = [cause["context"] for cause in blocked.get("causes", ())]
+                for entry in [blocked, *causes]:
+                    blocker = entry.get("blocker", {})
+                    index = blocker.get("boundary_index")
+                    if index is not None:
+                        original = members(original_loops[index])
+                        blocker = entry["blocker"] = dict(blocker)
+                        if len(original) == 1:
+                            blocker["boundary_index"] = original[0]
+                        elif original:
+                            blocker.update(boundary_index=None, boundary_indices=original)
+                polygon = next((e["polygon"] for e in causes if "polygon" in e), None)
+                affected = label_points([np.mean(polygon, axis=0)], [loop]) if polygon else group
+                for owner in affected:
+                    self.add_repairs(self.records[owner], {"blocked_repairs": [blocked]})
+            for field in ("slot_repairs", "corner_repairs"):
+                for item in diagnostics[field]:
+                    start, end = item["element_start"], item["element_end"]
+                    ids = np.unique(staged.elements[start:end])
+                    new = set(ids[ids >= self.mesh.node_count]) - allocated
+                    allocated.update(new)
+                    owner, = label_points([np.mean(item["polygon"], axis=0)], [loop])
+                    self.add_repairs(self.records[owner], {
+                        field: [item], "repair_added_nodes": len(new), "repair_added_elements": end - start,
+                    })
+
+    def prepare(self, face):
+        domain, original_loops = face_domain(face, self.group_ids)
+        space = GrowthSpace(domain, self.policy)
+        closed = [loop for loop in original_loops if loop.closed_front]
+        outlines = [loop.ids for loop in closed]
+        spaces = dict.fromkeys(range(len(closed)), space)
+        features, reservations = _repair_reservations(self.mesh, outlines, [loop.xy for loop in closed],
+                                                      spaces, self.size, self.patterns, self.ratio, self.floor, self.policy)
+        # Retry only a source whose own repair cannot be constructed. Trials
+        # share the same snapshot so an abandoned mouth never leaks cells.
+        skipped, orthogonal = set(), set()
+        while True:
+            try:
+                staged, repaired, prepared = _stage_sources(
+                    self.mesh, outlines, spaces, features, reservations, self.size, self.patterns,
+                    self.ratio, self.floor, self.policy, orthogonal_owners=orthogonal,
+                    skip_repairs=skipped)
+            except QuadLayerError as err:
+                owner = err.context.get("boundary_index")
+                if owner is None or owner in skipped or err.code not in {
+                    "unsupported_slot_repair", "unsupported_corner_repair",
+                    "unmeshable_slot_repair", "unmeshable_corner_repair",
+                }:
+                    raise self.local_error(err, closed if owner is None else [closed[owner]])
+                skipped.add(owner)
+                continue
+
+            replacements = {}
+            for loop, ids in zip(closed, repaired):
+                if ids != loop.ids:
+                    xy = staged.nodes[ids, :2]
+                    labels = label_points((xy + np.roll(xy, -1, axis=0)) / 2, [loop])
+                    replacements[id(loop)] = Loop(xy, ids, labels)
+            trial = Face(replacements.get(id(face.outer), face.outer),
+                         [replacements.get(id(h), h) for h in face.holes])
+            domain, loops = face_domain(trial, self.group_ids)
+            angled = {i for i, data in enumerate(prepared) if data.get("_oblique_repair")}
+            space = (GrowthSpace.from_loops if angled else GrowthSpace)(domain, self.policy)
+            ordinary, special = [], []
+            retry = set()
+            closed_index = 0
+            for i, loop in enumerate(loops):
+                if not loop.closed_front:
+                    special.append((i, loop, "wall"))
+                    continue
+                owner = closed_index
+                data = prepared[owner]
+                closed_index += 1
+                data["source_owner"], data["growth_space"] = i, space
+                repair = data["_repair_diagnostics"]
+                try:
+                    _front(data)
+                    reason = ("blocked_repair" if repair.get("blocked_repairs") else
+                              "blocked_front" if _requests_contact(data, space) else None)
+                    if reason is None and (len(members(loop)) > 1 or len(self.patterns)):
+                        _prepare_plan(staged, loop.ids, self.size, self.patterns.lines,
+                                      self.ratio, self.policy, _prepared_source=data,
+                                      **self.plan_options())
+                except QuadLayerError as error:
+                    if error.code not in {"topology_change", "unsupported_pattern_layout", "unmeshable_section_layout"}:
+                        raise self.local_error(error, [loop])
+                    reason = error.code
+                if reason:
+                    special.append((i, loop, reason))
+                    if owner in angled:
+                        retry.add(owner)
+                else:
+                    ordinary.append(Ordinary(loop, data))
+            if retry - orthogonal:
+                orthogonal.update(retry)
+                continue
+            self.record_source_repairs(staged, closed, prepared, original_loops)
+            self.mesh = staged
+            for loop in replacements.values():
+                self.labels.update((key(a, b), o) for (a, b), o in zip(pairs(loop.ids), loop.owners))
+            # For a clipped sweep, an unrelated oblique mouth is behind its
+            # ordinary, disjoint target. Use that orthogonal front as a barrier.
+            holes, outer = list(domain.holes), domain.outer_outline
+            for job in ordinary:
+                if job.prepared.get("_oblique_repair"):
+                    self.oblique.add(frozenset(job.source.ids))
+                    i = job.prepared["source_owner"]
+                    front = job.prepared["front"] * job.prepared["scale"] + job.prepared["origin"]
+                    if i == domain.boundary_index:
+                        outer = front
+                    else:
+                        holes[i] = front
+            sweep_domain = ComplementDomain(domain.boundary_index, outer, domain.hole_boundary_indices, holes)
+            return ordinary, special, sweep_domain, loops
+
+    def plan_options(self):
+        keys = ("min_expand_ratio", "small_element_size", "small_element_group_count",
+                "dense_mapping_angle", "dense_min_gap_ratio")
+        return {k: self.options[k] for k in keys}
+
+    def advance_front(self, domain, source, index):
+        growth = RegionGrowth(domain, [source.xy], [index], self.patterns, self.ratio, self.floor, self.policy,
+                              dense_size=self.options['small_element_size'], dense_count=self.options['small_element_group_count'])
+        growth.sides = [Side(tuple(r.points[0]), tuple(r.points[-1]), index) for r in runs(source)]
+        growth.initial_sides = tuple(growth.sides)
+        growth.advance(self.size, local=True)
+        return growth
+
+    def reachable_pairs(self, domain, loops, events):
+        """Test sweep boxes hidden by walls or intervening material on the actual free slabs."""
+        footprints = {}
+        for owner in sorted({i for pair in events for i in pair}):
+            growth = self.advance_front(domain, loops[owner], owner)
+            if growth.assignments is None:
+                footprints[owner] = None
+                continue
+            x, y = growth.axes
+            i, j = np.nonzero(growth.assignments >= 0)
+            lower = np.column_stack((x[i], y[j]))
+            upper = np.column_stack((x[i+1], y[j+1]))
+            footprints[owner] = lower, upper, BoxIndex(lower, upper, self.policy.absolute)
+        for a, b in events:
+            if footprints[a] is None or footprints[b] is None:
+                continue
+            lower, upper, _ = footprints[a]
+            index = footprints[b][2]
+            if any(len(index.query(lo, hi)) for lo, hi in zip(lower, upper)):
+                yield a, b
+
+    def clipped(self, domain, loops, index, source, reason):
+        growth = self.advance_front(domain, source, index)
+        if growth.assignments is None:
+            return
+        bounds = np.array([[axis[0] for axis in growth.axes], [axis[-1] for axis in growth.axes]])
+        nearby = self.patterns.regional_lines(bounds, self.policy.absolute)
+        physical = PatternIndex([line for _, line in _patch_patterns(self.mesh, nearby, self.policy.absolute)])
+        anchors = {tuple(p): i for loop in loops for p, i in zip(loop.xy, loop.ids) if i is not None}
+        frozen = {key(tuple(p), tuple(q)) for loop in loops for p, q in fixed_segments(loop)}
+        starts = self.mesh.element_count
+        reports = []
+        for band in grid_faces(growth.axes, growth.assignments >= 0):
+            fixed = []
+            for loop in band.loops:
+                loop.xy = anchored_loop(loop.xy, np.asarray(list(anchors)))
+                fixed.extend(np.asarray([a, b])
+                             for a, b in pairs(list(map(tuple, loop.xy))) if key(a, b) in frozen)
+            target = ComplementDomain(None, band.outer.xy, (), [h.xy for h in band.holes])
+            try:
+                patch, bridges, runs_ = build_contact_patch(domain, [], growth, [self.size], physical, self.floor, self.cap,
+                                                            self.policy, 1_000_000, patch_domain=target, fixed_chains=fixed)
+            except QuadLayerError as err:
+                if err.code not in {'fixed_boundary_conflict', 'line_constraints_infeasible',
+                                    'unsupported_boundary_parity', 'unmeshable_section_layout'}:
+                    raise
+                # The exposed front is already the perimeter of this band.
+                # A temporary interior bisector may end inside a frozen edge.
+                patch = build_constrained_region(target.outer_outline, target.holes, fixed_chains=fixed,
+                                                 pattern_lines=physical.regional_lines(
+                                                     target.outer_outline, self.policy.absolute),
+                                                 element_size=self.size, tolerance=self.policy, max_transition_count=self.cap,
+                                                 max_added_elements=1_000_000)
+                bridges, runs_ = [], []
+            guides = [*physical.regional_lines(band.outer.xy, self.policy.absolute),
+                      *(cap for bridge in bridges for cap in bridge.caps),
+                      *(run["target_segment"] for _, _, run in runs_)]
+            relax_interior(patch.mesh, guides, self.policy.absolute)
+            self.mesh, mapping = attach(self.mesh, patch.mesh, anchors)
+            for ids in (patch.outer_outline, *patch.hole_outlines):
+                name_edges(self.mesh, list(map(int, mapping[ids])), [source], self.labels)
+            if runs_:
+                measure_runs(patch.mesh, runs_, self.policy.absolute)
+            reports.extend(r for _, _, r in runs_)
+        self.charge([source], starts, self.mesh.element_count)
+        for owner in members(source):
+            record = self.records[owner]
+            record.update(line_policy_active=False, edge_widths=growth.widths[0].get(index, []))
+            if reports:
+                record.setdefault('narrow_band_runs', []).extend(reports)
+        self.events.append(dict(kind='constrained_layer', reason=reason, layer_index=self.index, boundary_indices=members(source),
+                                target_size=self.size, added_elements=self.mesh.element_count-starts))
+
+    @staticmethod
+    def add_repairs(record, repair):
+        for field in ('slot_repairs', 'corner_repairs', 'blocked_repairs'):
+            for item in repair.get(field, []):
+                items = record.setdefault(field, [])
+                if item not in items:
+                    items.append(item)
+        for field in ('repair_added_nodes', 'repair_added_elements'):
+            record[field] += repair.get(field, 0)
+        record['added_elements'] += repair.get('repair_added_elements', 0)
+
+    def ordinary(self, job, target_ids=None):
+        opts = dict(self.options)
+        if target_ids is not None:
+            opts.update(outline_o=target_ids, fixed_outer_boundary=True,
+                        _dense_seam_targets=job.dense, _dense_gap_limited=job.limited)
+        start = self.mesh.element_count
+        result = self.build_layer(self.mesh, job.source.ids, job.prepared, self.size, **opts)
+        group = members(job.source)
+        name_edges(self.mesh, result.outline, [job.source], self.labels)
+        if len(group) > 1:
+            # A section only inherits ancestry from the chains it actually
+            # grew from. This matters on opposing sides of a concave front.
+            xy = self.mesh.nodes[:, :2]
+            for detail in result.diagnostics.get("section_details", ()):
+                source_edges = [(a, b) for c in detail["source_chains"] for a, b in zip(c, c[1:])]
+                features = [(self.labels[key(a,b)], tuple(xy[a]), tuple(xy[b])) for a,b in source_edges]
+                target = detail["outer_ids"]
+                edges = list(zip(target, target[1:]))
+                if features and edges:
+                    owners = nearest_owners(xy[np.asarray(edges)].mean(axis=1), features)
+                    self.labels.update((key(*edge), owner) for edge, owner in zip(edges, owners))
+        self.charge([job.source], start, self.mesh.element_count)
+        for owner in group:
+            record = self.records[owner]
+            repairs = {k: v for k, v in record.items() if k in {'added_elements', 'repair_added_elements',
+                                                                'repair_added_nodes', 'blocked_repairs', 'slot_repairs', 'corner_repairs', 'quality'}}
+            old_runs = record.pop('narrow_band_runs', [])
+            record.update(result.diagnostics, boundary_indices=group)
+            record.update(repairs)
+            if old_runs:
+                record['narrow_band_runs'] = old_runs + record.get('narrow_band_runs', [])
+        return result.outline
+
+    def plan_target(self, job):
+        plan = _world_section_plan(*_prepare_plan(self.mesh, job.source.ids, self.size, self.patterns.lines,
+                                                  self.ratio, self.policy, _prepared_source=job.prepared, **self.plan_options()))
+        job.target = section_outline_points(plan)
+        job.dense = {}
+        for r in plan.diagnostics['dense_seams']:
+            point = plan.seams[r['seam_id']].points[-1]
+            job.dense[r['source_edge'], r['source_index']] = int(
+                np.argmin(np.linalg.norm(job.target-point, axis=1)))
+        job.limited = {(r['source_edge'], r['source_index']) for r in plan.diagnostics['dense_mappings']
+                       if r['gap_limited']}
+
+    def complete(self, jobs):
+        by_edges = {boundary_key(j.source.ids): j for j in jobs}
+        for job in jobs:
+            try:
+                self.plan_target(job)
+            except QuadLayerError as error:
+                raise self.local_error(error, [job.source])
+        # Every ordinary final front receives exactly the boundary subdivisions
+        # chosen by its surrounding grid; already meshed arcs are fixed chains.
+        for face in self.faces():
+            matched, fronts, fixed = [], [], []
+            anchors = {}
+            for loop in face.loops:
+                job = by_edges.get(boundary_key(loop.ids)) if loop.closed_front else None
+                matched.append(job)
+                fronts.append(loop.xy if job is None else job.target)
+                if job is None:
+                    fixed.extend(fixed_segments(loop))
+                    anchors.update((tuple(p), i) for p, i in zip(loop.xy, loop.ids) if i is not None)
+            _, fronts, _ = canonical_geometry(self.outer, fronts, self.patterns.lines, self.policy,
+                                              fixed_constraints=True, fixed_holes=[j is None for j in matched])
+            for j, p in zip(matched, fronts):
+                if j is not None:
+                    j.dense = {k: p[idx].copy() for k, idx in j.dense.items()}
+            lines = self.patterns.regional_lines(fronts[0], self.policy.absolute)
+            parities = [None if j is None else len(j.source.ids) % 2 for j in matched]
+            grid = None
+            if fixed:
+                lines = [p for _, p in _patch_patterns(self.mesh, lines, self.policy.absolute)]
+            else:
+                trial = generate_rectilinear_mesh_optimal(self.size, fronts[0], holes=fronts[1:],
+                                                          pattern_lines=lines, tolerance=self.policy)
+                outlines = [trial.outer_outline, *trial.hole_outlines]
+                if all(p is None or len(ids) % 2 == p for p, ids in zip(parities, outlines)):
+                    grid = trial
+            if grid is None:
+                grid = build_constrained_region(
+                    fronts[0], fronts[1:], fixed_chains=fixed, pattern_lines=lines,
+                    element_size=self.size, tolerance=self.policy, max_added_elements=1_000_000,
+                    boundary_parities=parities)
+                relax_interior(grid.mesh, lines, self.policy.absolute)
+            for j, ids in zip(matched, [grid.outer_outline, *grid.hole_outlines]):
+                if j is None:
+                    continue
+                target = grid.mesh.nodes[ids]
+                staged = np.arange(self.mesh.node_count, self.mesh.node_count+len(ids), dtype=np.int64)
+                self.mesh.nodes = np.vstack((self.mesh.nodes, target))
+                try:
+                    built = self.ordinary(j, staged)
+                except QuadLayerError as error:
+                    raise self.local_error(error, [j.source])
+                mapped = _interface_ids(self.mesh, built, grid.mesh, ids)
+                anchors.update((tuple(p[:2]), int(i)) for p, i in zip(target, mapped))
+            outer_owners = members(face.outer)
+            owner = outer_owners[0] if len(outer_owners) == 1 else None
+            self.regions.append(dict(region_index=len(self.regions), diagnostics=grid.diagnostics,
+                                     boundary_index=owner, outer_boundary_index=owner,
+                                     outer_boundary_indices=outer_owners,
+                                     hole_boundary_indices=[o for h in face.holes for o in members(h)]))
+            # Snapshot fronts before appending the final complement.
+            self.pending.append((grid.mesh, anchors))
+
+    def layer(self, size, previous, index, final):
+        self.index, self.size = index, size
+        self.records = [dict(element_size=size, min_expand_ratio=self.floor, added_elements=0,
+                             line_policy_active=False, slot_repairs=[],
+                             corner_repairs=[], repair_added_nodes=0, repair_added_elements=0)
+                        for _ in range(self.count)]
+        if self.initial_repairs is not None:
+            for record, repair in zip(self.records, self.initial_repairs):
+                self.add_repairs(record, repair)
+            self.initial_repairs = None
+        while True:
+            faces = self.faces()
+            if not any(self.try_join(face, previous) for face in faces):
+                break
+        ordinary = []
+        for face in faces:
+            jobs, special, domain, loops = self.prepare(face)
+            ordinary.extend(jobs)
+            for i, loop, reason in special:
+                try:
+                    self.clipped(domain, loops, i, loop, reason)
+                except QuadLayerError as err:
+                    raise self.local_error(err, [loop])
+        self.pending = []
+        if final:
+            self.complete(ordinary)
+        else:
+            for job in ordinary:
+                try:
+                    self.ordinary(job)
+                except QuadLayerError as err:
+                    raise self.local_error(err, [job.source])
+        active = []
+        chains = [[] for _ in self.records]
+        for face in self.faces():
+            for loop in (part for contour in face.loops for part in front_parts(contour, self.group_ids)):
+                parts = list(split_chains(loop))
+                for owner, chain in parts:
+                    chains[owner].append(chain)
+                active.append(dict(boundary_indices=members(loop), closed=loop.closed_front,
+                                   chains=[chain.nodes for _, chain in parts]))
+                if loop.closed_front:
+                    active[-1]['nodes'] = list(loop.ids)
+        for record, segments in zip(self.records, chains):
+            record["clipped"] = not (len(segments) == 1 and segments[0].closed)
+            record["active_chain_count"] = len(segments)
+            check_element_limit(record['added_elements'], 1_000_000,
+                                stage='layer_construction', layer_index=index)
+        self.active.append(active)
+        for patch, anchors in self.pending:
+            self.mesh, _ = attach(self.mesh, patch, anchors)
+        return chains, self.records

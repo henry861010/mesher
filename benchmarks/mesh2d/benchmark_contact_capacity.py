@@ -45,10 +45,10 @@ def measure(side, staggered, contact, layers, mode):
     records = []
     advance = RegionGrowth.advance
 
-    def observed(growth, size):
+    def observed(growth, size, **options):
         start = perf_counter()
         before = peak_mib()
-        advance(growth, size)
+        advance(growth, size, **options)
         records.append(dict(shape=growth.sizes.shape, seconds=perf_counter() - start,
                             peak_before_mib=before, peak_after_mib=peak_mib()))
 
@@ -73,6 +73,8 @@ def measure(side, staggered, contact, layers, mode):
                 output = generate_full_adaptive_mesh(mesh, sizes, outer_outline=outer,
                                                      min_expand_ratio=.5, tolerance=.001)
             result["added"] = output.diagnostics["added_elements"]
+            result["events"] = [{k: e[k] for k in ("kind", "layer_index", "boundary_indices", "added_elements")}
+                                for e in output.diagnostics["contact_events"]]
         except QuadLayerError as error:
             result["error"] = dict(code=error.code, stage=error.context.get("stage"), message=str(error))
     else:
@@ -89,9 +91,11 @@ if __name__ == "__main__":
     parser.add_argument("side", type=int, help="seeds per side of the square layout (at least 2)")
     parser.add_argument("--staggered", action="store_true")
     parser.add_argument("--contact", action="store_true", help="move the second seed next to the first")
-    parser.add_argument("--layers", type=int, choices=(1, 2), default=1)
+    parser.add_argument("--layers", type=int, default=1)
     parser.add_argument("--mode", choices=("full", "growth"), default="full")
     args = parser.parse_args()
+    if args.layers < 1:
+        parser.error("specify at least one layer")
     if args.side < 2 or (args.mode == "growth" and not args.contact):
         parser.error("use side >= 2 and specify --contact for the isolated growth benchmark")
     print(json.dumps(measure(args.side, args.staggered, args.contact, args.layers, args.mode)))

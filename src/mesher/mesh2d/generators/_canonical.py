@@ -8,7 +8,7 @@ from ...tolerance import (GeometryToleranceError, canonicalize_points,
 
 
 def canonical_geometry(outer_outline, holes=(), pattern_lines=(), tolerance=None,
-                       *, fixed_constraints=False):
+                       *, fixed_constraints=False, fixed_holes=()):
     """Canonicalize all supports together, never independently by boundary.
 
     Existing mesh nodes do not enter this operation. Full adaptation may fix
@@ -36,6 +36,10 @@ def canonical_geometry(outer_outline, holes=(), pattern_lines=(), tolerance=None
         fixed = np.zeros(len(points), dtype=bool)
         fixed[:sizes[0]] = True
         fixed[sum(sizes):] = True
+        offset = sizes[0]
+        for locked, length in zip(fixed_holes, sizes[1:]):
+            fixed[offset:offset+length] = locked
+            offset += length
     canonical = canonicalize_points(points, policy, fixed=fixed,
                                     stage="geometry_canonicalization", source="orthogonal_constraints")
     offset, result = 0, []

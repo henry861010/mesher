@@ -25,7 +25,8 @@ else:
     import mm2_optimize_v1 as v1
 
 
-ADAPTER_ELEMENT_SIZES = (50, 250, v1.GLOBAL_ELEMENT_SIZE)
+# ADAPTER_ELEMENT_SIZES = (50, 250, v1.GLOBAL_ELEMENT_SIZE)
+ADAPTER_ELEMENT_SIZES = (25, 125, 500, v1.GLOBAL_ELEMENT_SIZE)
 FILLET_GAP_FRACTION = 0.8
 JACOBIAN_THRESHOLD = 0.4
 
@@ -75,7 +76,7 @@ def build_package_mesh() -> Mesh2D:
     min_expand_ratio = FILLET_GAP_FRACTION * min_gap / max(ADAPTER_ELEMENT_SIZES)
 
     pattern_lines = [edge for bounds in die_boxes for edge in _edges(_rectangle(*bounds))]
-    pattern_lines.extend(fillet_lines)
+    # pattern_lines.extend(fillet_lines)
     lower, _, upper, _ = v1._get_cow_outline()
     cow_bounds = (*lower, *upper)
     stiffener_outer = v1.COW_TO_STIFFENER + v1.STIFFENER_WIDTH

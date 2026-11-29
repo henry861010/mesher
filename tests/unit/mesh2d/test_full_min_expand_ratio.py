@@ -127,14 +127,14 @@ class FullMinExpandRatioTests(unittest.TestCase):
                                                      pattern_lines=patterns, min_expand_ratio=floor)
                 keys, counts = self.assert_complete(result, outer, nodes, cells)
                 edges = mesh.nodes[keys, :2]
-                heights = np.sort(edges[:, :, 1], axis=1)
-                seam = (edges[:, :, 0] == 7.).all(axis=1) & (heights[:, 0] < 4.) & (heights[:, 1] > 0.)
-                np.testing.assert_array_equal(heights[seam], [[0., 4.]])
-                np.testing.assert_array_equal(counts[seam], [2])
-                for owner, support in enumerate((4., 10.)):
-                    widths = result.diagnostics["layers"][0][owner]["edge_widths"]
-                    facing, = [r for r in widths if all(x == support for x, y in r["source_segment"])]
-                    self.assertEqual({r["actual_width"] for r in facing["widths"]}, {3.})
+                # The first-layer repair inherits the frozen edge pitch. The
+                # hidden guide must not change the geometry of any gap cell.
+                self.assert_axis_coverage(edges[counts == 2], 1, 7., 0., 4.)
+                event, = result.diagnostics["contact_events"]
+                self.assertEqual(event["repair_size"], 1.)
+                patch = mesh.nodes[mesh.elements[event["element_start"]:event["element_end"]], :2]
+                expected = {(x,y) for x in range(4,11) for y in range(5)}
+                self.assertEqual(set(map(tuple,patch.reshape(-1,2))), expected)
 
     def test_marking_interior_edges_to_the_far_seed_boundary_preserves_the_single_row(self):
         outer = _rectangle(-10., -10., 34., 24.)
@@ -206,11 +206,12 @@ class FullMinExpandRatioTests(unittest.TestCase):
         edges, counts = self.assert_complete(result, outer, nodes, cells)
         self.assert_axis_coverage(mesh.nodes[edges[counts == 2], :2], 1, 7., 0., 2.)
         self.assert_axis_coverage(mesh.nodes[edges, :2], 1, 11., 0., 4.)
-        facing = [r for r in result.diagnostics["layers"][0][0]["edge_widths"]
-                  if all(x == 4 for x, y in r["source_segment"])]
-        by_interval = {tuple(w["interval"]): r["guide_offsets"] for r in facing for w in r["widths"]}
-        self.assertEqual(by_interval[(0., 2.)], [])
-        np.testing.assert_allclose(by_interval[(2., 4.)], [7.])
+        event, = [e for e in result.diagnostics["contact_events"] if e["kind"] == "region_merge"]
+        patch = mesh.nodes[mesh.elements[event["element_start"]:event["element_end"]], :2]
+        # Only the opposing interval is repaired; the exposed end of the
+        # physical guide is imprinted by the subsequent layer.
+        np.testing.assert_allclose(patch.min(axis=(0,1)), [4.,0.])
+        np.testing.assert_allclose(patch.max(axis=(0,1)), [10.,2.])
 
     def test_sealed_neck_retains_the_pocket_as_a_separate_growing_chain(self):
         cells = {(x, y) for x in range(8) for y in range(7)
@@ -261,17 +262,16 @@ class FullMinExpandRatioTests(unittest.TestCase):
                                              min_expand_ratio=.5, pattern_lines=guides)
         edges, counts = self.assert_complete(result, outer, nodes, cells)
         xy = mesh.nodes[edges, :2]
-        for x in (4.5, 5.5, 7., 8.5, 9.5):
+        for x in (4.5, 5.5, 8.5, 9.5):
             on = np.all(np.isclose(xy[:, :, 0], x, rtol=0, atol=1e-8), axis=1)
             spans = np.sort(xy[on, :, 1], axis=1)
             lengths = np.minimum(4., spans[:, 1]) - np.maximum(0., spans[:, 0])
             self.assertAlmostEqual(lengths[lengths > 0].sum(), 4.)
             self.assertTrue(np.all(counts[on][lengths > 0] == 2))
-        for record in result.diagnostics["layers"][0]:
-            clipped = [side for side in record["edge_widths"] if any(
-                row["actual_width"] < side["requested_width"] for row in side["widths"])]
-            widths = [row for side in clipped for row in side["widths"]]
-            self.assertTrue(any(np.isclose(row["available_width"], 1.5) for row in widths))
+        event, = result.diagnostics["contact_events"]
+        self.assertEqual(event["boundary_indices"], [0,1])
+        self.assertEqual(event["repair_size"], 1.)
+        self.assertTrue(result.diagnostics["active_fronts"][0][0]["closed"])
 
     def test_clipped_front_stops_on_outer_boundary(self):
         mesh = _cell_mesh(_block(), spacing=1.)

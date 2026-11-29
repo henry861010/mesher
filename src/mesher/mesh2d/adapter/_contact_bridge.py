@@ -357,18 +357,20 @@ def _projected_bridges(domain, growth, layer, samples, target_index, wall_count,
     return accepted, reports
 
 
-def build_contact_patch(domain, frozen, growth, sizes, patterns, floor, cap, policy, limit):
+def build_contact_patch(domain, frozen, growth, sizes, patterns, floor, cap, policy, limit,
+                        *, patch_domain=None, fixed_chains=None):
     """Sample shared fronts once per bridge decision, then assemble one domain mesh."""
     from ._constrained import build_constrained_region
     from .layer._types import QuadLayerError
 
     tol = policy.absolute
-    fixed = [np.vstack((p, p[:1])) for p in frozen]
+    fixed = ([np.vstack((p, p[:1])) for p in frozen] if fixed_chains is None else fixed_chains)
+    target = patch_domain if patch_domain is not None else domain
     samples = edge_stations((a, b) for loop in fixed for a, b in zip(loop, loop[1:]))
     seams = {tuple(map(tuple, (s.start, s.end))) for step in growth.seams_history for s in step}
     active = {tuple(map(tuple, (s.start, s.end))) for step in growth.history for s in step}
     removable = seams - active
-    region = np.asarray(domain.outer_outline)
+    region = np.asarray(target.outer_outline)
     physical = PatternIndex.of(patterns)
     local = physical.regional_lines(region, tol)
     required = [*local, *(g for g in growth.constraints if tuple(map(tuple, g)) not in removable)]
@@ -387,13 +389,13 @@ def build_contact_patch(domain, frozen, growth, sizes, patterns, floor, cap, pol
         caps = [end for bridge in selected for end in bridge.caps]
         def construct(lines):
             return build_constrained_region(
-                domain.outer_outline, domain.holes, fixed_chains=fixed,
+                target.outer_outline, target.holes, fixed_chains=fixed,
                 pattern_lines=[*lines, *guides, *caps], sizing_patterns=lines,
                 element_size=sizes[-1], min_expand_ratio=floor, bridges=selected,
                 size_at=lambda x, y: growth.size_at(x, y, sizes[-1]), max_transition_count=cap,
                 tolerance=policy, max_added_elements=limit)
 
-        points = np.vstack((region, *domain.holes, *fixed, *guides, *caps))
+        points = np.vstack((region, *target.holes, *fixed, *guides, *caps))
         return physical.canonical_region(points, tol, max(sizes) * floor, construct)
 
     def try_bridges(selected):

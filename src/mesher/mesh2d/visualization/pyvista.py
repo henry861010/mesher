@@ -1,3 +1,5 @@
+from math import hypot
+
 import numpy as np
 import pyvista as pv
 
@@ -145,6 +147,91 @@ def _build_reference_segments(
     return np.concatenate(segments)
 
 
+def _enable_node_measurement(plotter, nodes):
+    """Show the XY offset between nodes selected with left clicks."""
+    position = "lower_right"
+    first_prompt = "Click near the first node"
+    second_prompt = "Click near the second node"
+    annotation = plotter.add_text(first_prompt, position=position, font_size=12)
+    renderer = plotter.renderer
+    interactor = plotter.iren
+    press_position = None
+    first_node = None
+    markers = None
+
+    def on_press(_caller, _event):
+        nonlocal press_position
+        press_position = interactor.get_event_position()
+
+    def on_move(_caller, _event):
+        nonlocal press_position
+        if press_position is not None:
+            x, y = interactor.get_event_position()
+            if hypot(x - press_position[0], y - press_position[1]) > 3:
+                press_position = None
+
+    def on_release(caller, event):
+        nonlocal press_position, first_node, markers
+        on_move(caller, event)
+        if press_position is None:
+            return
+        press_position = None
+        click = interactor.get_event_position()
+        if not renderer.IsInViewport(*click):
+            return
+
+        # Project with the current camera so the snap radius stays in pixels
+        # when the mesh is zoomed, panned, or the window is resized.
+        matrix = pv.array_from_vtkmatrix(
+            plotter.camera.GetCompositeProjectionTransformMatrix(
+                renderer.GetTiledAspectRatio(), 0, 1
+            )
+        )
+        clip = nodes @ matrix[:, :3].T + matrix[:, 3]
+        screen = clip[:, :2] / clip[:, 3, None]
+        screen = (screen + 1) * (np.asarray(renderer.GetSize()) / 2)
+        screen += renderer.GetOrigin()
+        offsets = screen - click
+        distances = np.hypot(offsets[:, 0], offsets[:, 1])
+        nearest = np.argmin(distances)
+        if not distances[nearest] <= 12:
+            return
+
+        node = nodes[nearest]
+        if first_node is None:
+            first_node = node
+            endpoints = (node, node)
+            label = second_prompt
+        else:
+            endpoints = (first_node, node)
+            dx, dy = node[:2] - first_node[:2]
+            label = f"Offset (dx, dy): ({dx:.6g}, {dy:.6g})"
+            first_node = None
+
+        if markers is None:
+            markers = pv.PolyData(np.asarray(endpoints))
+            plotter.add_points(
+                markers,
+                color="orange",
+                point_size=14,
+                render_points_as_spheres=True,
+                pickable=False,
+                reset_camera=False,
+                render=False,
+            )
+        else:
+            markers.points = np.asarray(endpoints)
+        annotation.set_text(position, label)
+        plotter.render()
+
+    # The trackball style captures mouse events during a pan. Observe its
+    # events alongside its existing handlers so a drag cannot select a node.
+    style = interactor.style
+    style.add_observer("LeftButtonPressEvent", on_press)
+    style.add_observer("InteractionEvent", on_move)
+    style.add_observer("LeftButtonReleaseEvent", on_release)
+
+
 def view_mesh(
     mesh: Mesh2D,
     element_indices=None,
@@ -153,7 +240,11 @@ def view_mesh(
     reference_boxes=None,
     reference_lines=None,
 ):
-    """Display a mesh with highlighted elements and nodes.
+    """Display a mesh with highlighted elements, nodes, and an XY offset readout.
+
+    Left-click near two nodes to measure the signed XY offset from the first
+    to the second in mesh coordinate units. The next successful click starts
+    a new measurement. Drag to pan.
 
     Parameters
     ----------
@@ -223,6 +314,13 @@ def view_mesh(
             show_edges=True,
             line_width=1.5,
         )
+    elif poly_data.n_points:
+        plotter.add_points(
+            poly_data.points,
+            color="lightblue",
+            point_size=6,
+            render_points_as_spheres=True,
+        )
 
     if selected_node_indices.size:
         plotter.add_points(
@@ -257,4 +355,8 @@ def view_mesh(
         control_right='dolly',
     )
     plotter.add_axes()
+    nodes = poly_data.points
+    measurable_nodes = nodes[np.isfinite(nodes).all(axis=1)]
+    if measurable_nodes.size:
+        _enable_node_measurement(plotter, measurable_nodes)
     plotter.show()

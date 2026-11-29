@@ -186,10 +186,20 @@ class RegionAdapterTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, r"controls\["):
                     build_2d_mesh(_plan(controls))
 
-    def test_adapter_growth_collision_is_an_error_instead_of_grid_retry(self):
-        controls = [_box((-2, -2, 2, 2), 0.5), _box((3, -2, 7, 2), 0.5)]
-        with self.assertRaises(ValueError):
-            build_2d_mesh(_plan(controls))
+    def test_opposing_final_fronts_join_and_preserve_both_fine_seeds(self):
+        seeds = [(-2, -2, 2, 2), (3, -2, 7, 2)]
+        plan = _plan([_box(bounds, 0.5) for bounds in seeds])
+        with patch("mesher.mesh25d.plan2d.generate_rectilinear_mesh") as grid:
+            mesh = build_2d_mesh(plan)
+        grid.assert_not_called()
+        self.assert_complete(mesh, (-12, -12, 12, 12))
+        points = mesh.nodes[mesh.elements, :2]
+        for x0, y0, x1, y1 in seeds:
+            inside = np.all((points >= [x0, y0]) & (points <= [x1, y1]), axis=(1, 2))
+            self.assertEqual(np.count_nonzero(inside), 64)
+            cells = points[inside]
+            lengths = np.linalg.norm(np.roll(cells, -1, axis=1) - cells, axis=2)
+            np.testing.assert_allclose(lengths, 0.5)
 
     def test_final_failure_keeps_typed_error_and_maps_boundary_to_its_control(self):
         ring = {"region": {"type": "POLYGON", "dim": [

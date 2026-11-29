@@ -2,6 +2,7 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 import numpy as np
+import pyvista as pv
 
 from mesher import Mesh2D
 from mesher.mesh2d.circular import extend_circular_mesh, imprint_circle
@@ -179,10 +180,76 @@ class PublicIntegrationTests(unittest.TestCase):
             view_mesh(mesh, node_indices=[1])
 
         plotter.add_mesh.assert_not_called()
+        self.assertEqual(plotter.add_points.call_count, 2)
+        np.testing.assert_array_equal(
+            plotter.add_points.call_args_list[0].args[0], mesh.nodes
+        )
         np.testing.assert_array_equal(
             plotter.add_points.call_args.args[0],
             mesh.nodes[[1]],
         )
+
+    def test_view_mesh_shows_signed_offset_between_snapped_nodes(self):
+        mesh = Mesh2D([[0, 0], [3, 4], [0, 4]], [[0, 1, 2, 2]])
+        plotter = MagicMock()
+        plotter.renderer.IsInViewport.return_value = True
+        plotter.renderer.GetSize.return_value = (200, 200)
+        plotter.renderer.GetOrigin.return_value = (0, 0)
+        projection = plotter.camera.GetCompositeProjectionTransformMatrix
+        projection.return_value = pv.vtkmatrix_from_array(np.diag([0.2, 0.2, 1, 1]))
+
+        with patch("mesher.mesh2d.visualization.pyvista.pv.Plotter", return_value=plotter):
+            view_mesh(mesh)
+
+        annotation = plotter.add_text.return_value
+        self.assertEqual(plotter.add_text.call_args.kwargs["position"], "lower_right")
+        self.assertEqual(plotter.add_text.call_args.args[0], "Click near the first node")
+        callbacks = dict(
+            call.args for call in plotter.iren.style.add_observer.call_args_list
+        )
+
+        def mouse_event(event, position):
+            plotter.iren.get_event_position.return_value = position
+            callbacks[event](None, event)
+
+        def click(position):
+            mouse_event("LeftButtonPressEvent", position)
+            mouse_event("LeftButtonReleaseEvent", position)
+
+        click((113, 100))
+        annotation.set_text.assert_not_called()
+        click((112, 100))
+        annotation.set_text.assert_called_with("lower_right", "Click near the second node")
+        markers = plotter.add_points.call_args.args[0]
+        np.testing.assert_array_equal(markers.points, mesh.nodes[[0, 0]])
+
+        # Change the zoom and viewport between picks. The second node now
+        # projects to (155, 145) and can still be picked from 12 pixels away.
+        projection.return_value = pv.vtkmatrix_from_array(np.diag([0.1, 0.1, 1, 1]))
+        plotter.renderer.GetSize.return_value = (220, 200)
+        plotter.renderer.GetOrigin.return_value = (12, 5)
+        click((167, 145))
+        annotation.set_text.assert_called_with("lower_right", "Offset (dx, dy): (3, 4)")
+        np.testing.assert_array_equal(markers.points, mesh.nodes[[0, 1]])
+
+        click((70, 70))
+        mouse_event("LeftButtonPressEvent", (122, 105))
+        mouse_event("InteractionEvent", (142, 105))
+        mouse_event("LeftButtonReleaseEvent", (122, 105))
+        self.assertEqual(annotation.set_text.call_count, 2)
+        np.testing.assert_array_equal(markers.points, mesh.nodes[[0, 1]])
+
+        click((122, 105))
+        annotation.set_text.assert_called_with("lower_right", "Click near the second node")
+        np.testing.assert_array_equal(markers.points, mesh.nodes[[0, 0]])
+        click((122, 105))
+        annotation.set_text.assert_called_with("lower_right", "Offset (dx, dy): (0, 0)")
+
+        click((155, 145))
+        click((122, 105))
+        annotation.set_text.assert_called_with("lower_right", "Offset (dx, dy): (-3, -4)")
+        np.testing.assert_array_equal(markers.points, mesh.nodes[[1, 0]])
+        plotter.add_points.assert_called_once()
 
     def test_view_mesh_supports_an_empty_mesh(self):
         mesh = Mesh2D(
@@ -199,6 +266,7 @@ class PublicIntegrationTests(unittest.TestCase):
 
         plotter.add_mesh.assert_not_called()
         plotter.add_points.assert_not_called()
+        plotter.add_text.assert_not_called()
         plotter.show.assert_called_once_with()
 
     def test_view_mesh_draws_reference_circles_boxes_and_lines(self):

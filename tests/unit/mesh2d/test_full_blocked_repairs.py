@@ -42,7 +42,14 @@ class FullBlockedRepairTests(unittest.TestCase):
                             blocked, = left["blocked_repairs"]
                             self.assertEqual(blocked["repair_kind"], kind)
                             self.assertEqual(blocked["blocker"], {"kind": "seed", "boundary_index": 1})
-                            self.assertEqual(left["repair_added_elements"], 0)
+                            # Joining the insert to the step creates a new slot below it.
+                            # The original obstructed corner still has no accepted cap.
+                            if kind == "corner":
+                                slot, = left["slot_repairs"]
+                                self.assertLessEqual(np.max(np.asarray(slot["polygon"])[:, 1]), inside[1][0])
+                                self.assertEqual(left["repair_added_elements"], slot["element_end"] - slot["element_start"])
+                            else:
+                                self.assertEqual(left["repair_added_elements"], 0)
 
     def test_concave_wall_blocks_repair_before_construction(self):
         for kind, fixture, size, _, wall in CASES:

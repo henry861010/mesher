@@ -281,7 +281,7 @@ class RegionGrowth:
         self.constraints = []
         self.axes = self.sizes = None
 
-    def advance(self, size):
+    def advance(self, size, *, local=False):
         occupied = None if self.axes is None else (self.axes, self.sizes)
         sweeps, guides = _advance(self.sides, size, self.patterns, self.ratio, self.floor, self.policy,
                                   self.space, occupied)
@@ -290,7 +290,7 @@ class RegionGrowth:
             self.seams_history.append([])
             self.widths.append({})
             return
-        axes = self._overlay_axes(sweeps)
+        axes = self._overlay_axes(sweeps, local=local)
         mid = [a[:-1] + np.diff(a) * .5 for a in axes]
         shape = tuple(map(len, mid))
         sizes = np.zeros(shape)
@@ -317,7 +317,7 @@ class RegionGrowth:
         self.history.append(self.sides)
         self.axes, self.sizes = axes, sizes
 
-    def _overlay_axes(self, sweeps):
+    def _overlay_axes(self, sweeps, *, local=False):
         values = [set() for _ in range(2)] if self.axes is None else [set(axis) for axis in self.axes]
         for sweep in sweeps:
             for axis in (0, 1):
@@ -345,6 +345,11 @@ class RegionGrowth:
                     values[axis].add(middle)
         axes = []
         for coordinates, fixed in zip(values, self.fixed):
+            if local:
+                levels = sorted(fixed)
+                start = max(0, np.searchsorted(levels, min(coordinates)) - 1)
+                stop = np.searchsorted(levels, max(coordinates), side="right") + 1
+                fixed = set(levels[start:stop])
             lower, upper = min(fixed), max(fixed)
             axes.append(_axis_values((v for v in coordinates if lower <= v <= upper),
                                      fixed, self.policy.absolute))

@@ -118,8 +118,11 @@ Z controls、材料配置與擠出流程保持原行為。
 若 region 與同心圓 extension 將重建的環帶相交，則重新規劃為 imprint-only，
 同步更新底網格範圍與支援線，避免已生成的細網格被 extension 覆蓋。
 
-貼邊、越界、重疊、接觸、斜邊、過渡碰撞與孔洞塌縮均明確報錯，不自動退回
-grid；完全位於保留域外的 controls 仍忽略，沒有有效 region 時沿用底網格。
+有效的 seed 與中間過渡層必須位於保留域內，與外框、對稱切面及其他 region 保持間距。
+在共用的最終層，前緣可以終止於外框，也可以與相向前緣共邊接合。
+中間層碰撞、斜邊、孔洞塌縮或無法形成相容網格的最終接合都會回報錯誤並停止建網。
+要改用 grid，需明確指定 `regionMeshing="grid"`。
+完全位於域外的 controls 會被忽略，沒有有效 region 時沿用底網格。
 錯誤保留 adapter code／context 並對應 control 索引與 label。進度資料包含
 `regionMeshing`、`adapterRegions` 的 seed／過渡尺寸，以及已完成過渡層的目標。
 原本 JSON 可不增加欄位，worker CLI 參數與 CDB 成功輸出格式不變。

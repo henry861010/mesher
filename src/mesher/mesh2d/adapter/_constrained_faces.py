@@ -108,7 +108,7 @@ def _strip_faces(sides, points, node, remaining):
         i, j, left = ni, nj, end
 
 
-def quadrangulate_face(ids, points, node, tol, remaining, cache, *, split_strips=True):
+def quadrangulate_face(ids, points, node, tol, remaining, cache, *, split_strips=True, prefer_strips=False):
     """Return CCW Quad4s for one even, explicitly sampled face.
 
     In the general case ears describe a polygon partition for placing Steiner
@@ -153,7 +153,7 @@ def quadrangulate_face(ids, points, node, tol, remaining, cache, *, split_strips
             grid.append(top)
             return [[u[i], u[i + 1], v[i + 1], v[i]]
                     for u, v in zip(grid, grid[1:]) for i in range(len(u) - 1)]
-        if split_strips and len(ids) > 24 and max(min(len(sides[i]), len(sides[i + 2]))
+        if split_strips and (prefer_strips or len(ids) > 24) and max(min(len(sides[i]), len(sides[i + 2]))
                                                   for i in (0, 1)) > 2:
             quads = []
             for subface in _strip_faces(sides, points, node, remaining):

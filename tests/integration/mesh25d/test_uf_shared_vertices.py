@@ -12,26 +12,38 @@ import unittest
 
 import numpy as np
 from shapely import union_all
-from shapely.geometry import Polygon, box
+from shapely.geometry import Point, Polygon, box
 
 from mesher.mesh25d import build_mesh
 from tests.integration.mesh25d.uf_shared_vertex_fixture import mesh_settings, uf_structure
 
 
-def expected_footprints(model, symmetry):
-    base = box(-2, -2, 30, 30)
-    dies = union_all([box(x, y, x + 6, y + 6)
-                      for x, y in ((0, 0), (0, 10), (10, 10), (10, 20), (20, 0), (20, 20))])
-    loops = model["root"]["children"][-1]["bodies"][0]["geometry"]["polys"]
-    rings = sorted((Polygon(np.asarray(loop)[:, :2]) for loop in loops), key=lambda p: -p.area)
-    uf = Polygon(rings[0].exterior, [ring.exterior for ring in rings[1:]])
-    clip = box(14 if symmetry in ("right_half", "upper_right_quarter") else -2,
-               14 if symmetry in ("upper_half", "upper_right_quarter") else -2, 30, 30)
-    return {name: (shape.intersection(clip), height)
-            for name, shape, height in (("base", base, 4), ("Si", dies, 6), ("UF", uf, 6))}
-
-
 class UfSharedVertexExportTests(unittest.TestCase):
+    def expected_footprints(self, model, symmetry):
+        gap_bodies = [body for child in model["root"]["children"] for body in child["bodies"]
+                      if body["material"] == "UF" and body.get("key") == "uf"
+                      and body["geometry"]["type"] == "PolygonGeometry"]
+        self.assertEqual(len(gap_bodies), 1, "Expected one polygonal gap UF body with key 'uf'")
+        loops = gap_bodies[0]["geometry"]["polys"]
+        self.assertEqual(len(loops), 2, "Expected an outer ring and one hole")
+        outer, hole = sorted((Polygon(np.asarray(loop)[:, :2]) for loop in loops),
+                             key=lambda ring: -ring.area)
+        contact = (10, 16)
+        self.assertIn(contact, outer.exterior.coords)
+        self.assertIn(contact, hole.exterior.coords)
+        self.assertTrue(outer.boundary.intersection(hole.boundary).equals(Point(contact)))
+        uf = Polygon(outer.exterior, [hole.exterior])
+        self.assertEqual(uf.area, 360)
+
+        base = box(-2, -2, 30, 30)
+        dies = union_all([box(x, y, x + 6, y + 6)
+                          for x, y in ((0, 0), (0, 10), (10, 10), (10, 20), (20, 0), (20, 20))])
+        clip = box(14 if symmetry in ("right_half", "upper_right_quarter") else -2,
+                   14 if symmetry in ("upper_half", "upper_right_quarter") else -2, 30, 30)
+        return {name: (shape.intersection(clip), z_min, z_max) for name, shape, z_min, z_max in (
+            ("base", base, 0, 4), ("SnAg", dies, 4, 6), ("Si", dies, 6, 12), ("UF", uf, 4, 10),
+        )}
+
     def assert_material_geometry(self, mesh, expected):
         corners = mesh.nodes[mesh.elements[:, :8]]
         np.testing.assert_array_equal(corners[:, :4, :2], corners[:, 4:8, :2])
@@ -41,13 +53,15 @@ class UfSharedVertexExportTests(unittest.TestCase):
         areas = np.array([cell.area for cell in cells])
         self.assertTrue(np.all(areas > 0))
         self.assertTrue(all(cell.is_valid for cell in cells))
-        for name, (footprint, thickness) in expected.items():
+        for name, (footprint, z_min, z_max) in expected.items():
             selected = mesh.element_comps == mesh.comps[name]
+            self.assertEqual(corners[selected, :, 2].min(), z_min)
+            self.assertEqual(corners[selected, :, 2].max(), z_max)
             self.assertAlmostEqual(float((areas[selected] * heights[selected]).sum()),
-                                   footprint.area * thickness, delta=1e-8)
+                                   footprint.area * (z_max - z_min), delta=1e-8)
             coverage = union_all([cell for cell, keep in zip(cells, selected) if keep])
             self.assertLess(coverage.symmetric_difference(footprint).area, 1e-8)
-        # The UF hole must be occupied by Si, with no UF cells crossing it.
+        # The central die and its bump occupy the UF hole.
         self.assertFalse(any(cell.intersection(box(10, 10, 16, 16)).area > 1e-8
                              for cell, comp in zip(cells, mesh.element_comps)
                              if comp == mesh.comps["UF"]))
@@ -60,22 +74,20 @@ class UfSharedVertexExportTests(unittest.TestCase):
                 model = uf_structure()
                 settings = mesh_settings(symmetry=symmetry, adapter=adapter)
                 original = deepcopy((model, settings))
+                expected = self.expected_footprints(model, symmetry)
                 events = []
                 mesh = build_mesh(model, settings, progress=events.append)
-                expected = expected_footprints(model, symmetry)
                 self.assert_material_geometry(mesh, expected)
-                if symmetry == "full":
-                    self.assertEqual(expected["UF"][0].area * 6, 2160)
                 if adapter:
                     self.assertTrue(any(event.get("data", {}).get("adapterRegions") for event in events))
                 self.assertEqual((model, settings), original)
-                self.assertEqual(len(model["root"]["children"][-1]["bodies"]), 1)
 
     def test_worker_cdb_contains_correct_uf_and_preserves_input_files(self):
         for adapter in (False, True):
             with self.subTest(adapter=adapter), tempfile.TemporaryDirectory() as directory:
                 folder = Path(directory)
                 model = uf_structure()
+                expected = self.expected_footprints(model, "full")
                 geometry_path, control_path, output_path = [folder / name for name in (
                     "geometry.json", "control.json", "mesh.cdb")]
                 geometry_path.write_text(json.dumps(model), encoding="utf-8")
@@ -108,7 +120,7 @@ class UfSharedVertexExportTests(unittest.TestCase):
                 self.assertEqual(metadata["geometryTolerance"], .001)
                 self.assert_material_geometry(
                     SimpleNamespace(nodes=nodes, elements=elements, comps=comps, element_comps=element_comps),
-                    expected_footprints(model, "full"),
+                    expected,
                 )
                 self.assertEqual((geometry_path.read_bytes(), control_path.read_bytes()), original)
                 self.assertEqual(list(folder.glob(".mesh.cdb.*.tmp")), [])

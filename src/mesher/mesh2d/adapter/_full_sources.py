@@ -66,15 +66,16 @@ def _owner_spaces(topology, loops, *, exact=False):
 
 
 def _stage_sources(working, outlines, spaces, features, reservations, size, patterns, ratio, floor,
-                   policy, *, orthogonal_repairs_only=False):
+                   policy, *, orthogonal_owners=(), skip_repairs=()):
     prepared, repaired = [], []
     for owner, outline in enumerate(outlines):
         try:
             data, _, source = _prepare_layer_source(
                 working, outline, size, patterns, ratio, policy, min_expand_ratio=floor,
                 max_added_elements=1_000_000, free_space=spaces[owner], source_owner=owner,
+                repair_slots=owner not in skip_repairs,
                 repair_features=features[owner], reserved_repairs=reservations[owner], defer_blocked=True,
-                orthogonal_repairs_only=orthogonal_repairs_only)
+                orthogonal_repairs_only=owner in orthogonal_owners)
         except QuadLayerError as error:
             error.context.setdefault("boundary_index", owner)
             raise
@@ -131,11 +132,10 @@ def plan_layer_sources(working, outlines, topology, size, patterns, ratio, floor
                    floor=floor, policy=policy)
     staged = _stage_sources(working, outlines, spaces, features, **options)
     plan = _plan_fronts(*staged, topology, spaces)
-    if plan.contact and any(data.get("_oblique_repair") for data in plan.prepared):
-        # A free oblique mouth is legal for an independent layer. The shared
-        # contact partition requires orthogonal supports; try another anchor
-        # on the original snapshot before handing the remaining gap to it.
-        features = [data.get("_repair_features") for data in plan.prepared]
-        staged = _stage_sources(working, outlines, spaces, features, **options, orthogonal_repairs_only=True)
-        plan = _plan_fronts(*staged, topology, spaces)
+    oblique = {i for i, data in enumerate(plan.prepared) if data.get("_oblique_repair")}
+    if plan.contact and oblique:
+        # Witnesses use the orthogonal snapshot. Each deferred mouth is then
+        # reconsidered against the actual obstacles of its own layer.
+        staged = _stage_sources(working, outlines, spaces, features, **options, skip_repairs=oblique)
+        return LayerSources(*staged, True)
     return plan

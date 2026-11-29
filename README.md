@@ -367,25 +367,36 @@ must have an even number of segments, since a preserved odd cycle cannot bound
 a completely filled Quad4 mesh. Source outlines follow the single-layer
 near-axis constraints. The global outer outline and finite patterns must be
 axis aligned. Patterns also retain the single-layer restrictions below.
-Growth ends at the domain wall. When opposing fronts meet, their shared region
-is meshed once. Eligible narrow channels connect the two sampled boundaries
-with one row of Quad4s. A filled hole stops growing. Parallel guides influence
-expansion only over the part of their projection visible through free space.
-These contact rules apply for all values of `min_expand_ratio`. Infeasible fixed interfaces raise `QuadLayerError`. One `tolerance` policy (default absolute `0.001`)
-passes through planning, support canonicalization, global meshing, and final
-interface validation. Each underlying call retains its one-million-element
-limit. Use an explicit positive `GeometryTolerance` when changing model units;
-KOZ width or mesh size never silently reduces the policy. Source coordinates and
-IDs remain fixed, and incompatible near-coincident fixed constraints fail.
+When two planned fronts collide, the adapter fills their intervening gap with
+Quad4s at the preceding layer size. A first-layer collision uses the smaller
+of the requested size and the two median edge lengths on the facing runs.
+Both sampled boundaries stay fixed. Compatible narrow channels use a single
+row. Unequal edge counts use a local transition. After each join the adapter
+rechecks the geometry and advances the merged front at the originally requested
+size. For sizes `[25, 125, 150]`, a collision at 125 produces a size-25 repair,
+then a size-125 layer, then a size-150 layer. Independent regions keep their
+ordinary adaptive sections.
 
-`FullAdaptiveMeshResult.layer_outlines` is indexed by layer, original boundary,
-then node ID. A single complete front has implicit closure. A clipped, split
-or exhausted front has an empty entry. `result.front_chains[layer][boundary]`
-contains all remaining chains, each with ordered `nodes` and a `closed` flag.
-Subsequent layers advance only from these free edges. Contact patches share
-one sampling of each interface and report `line_policy_active=False`. The
-ordinary LINE spacing bounds apply to separately resampled layers. Local
-face sizing in a contact patch uses the achieved clearance and the transition cap.
+Only exposed edges advance along the domain wall. A filled hole stops growing.
+A layer whose front is open or whose geometry prevents an ordinary annulus
+uses a constrained patch over its swept area. Each subsequent layer makes this
+decision again. Physical guides are retained, with visibility through free
+space controlling their influence on growth. These rules apply for all
+`min_expand_ratio` values. An infeasible fixed interface raises `QuadLayerError`.
+One absolute `tolerance` (default `0.001`) applies throughout. Source coordinates
+and IDs stay fixed. Each underlying construction has a one-million-element limit.
+
+`result.front_chains[layer][boundary]` lists the remaining ordered chains of
+each original boundary. `layer_outlines` contains a node loop when that owner
+has one closed chain, and an empty entry otherwise.
+`diagnostics["active_fronts"][layer]` lists the actual growth fronts and their
+original `boundary_indices`. A closed merged front includes its full `nodes`
+loop. `diagnostics["contact_events"]` records each `region_merge` with its layer,
+two contributing groups, repair size, footprint, added element range and shape
+quality. A `constrained_layer` event identifies the layer and affected owners.
+Ordinary intermediate layers retain their LINE sizing policy. The surrounding
+grid determines the joint interface sampling for the final layer.
+
 Boundary order follows the initial
 `EditorMesh2D.outlines()` result. `diagnostics["boundaries"]` records
 the exterior/hole kind and parent index; `diagnostics["layers"]` and
@@ -995,12 +1006,14 @@ LINE parameters retain their defaults.
 The initial supported scope is separated interior boxes and orthogonal polygon
 regions, including supported holes and disconnected parts. Polygon loop order
 and winding do not change the even/odd nesting interpretation. Physical and
-KOZ polygon boundaries must also be orthogonal. Regions touching or crossing
-the retained model bounds/symmetry cut, overlapping or touching regions,
-insufficient space for transitions, collapsing holes, and unsupported adapter
-layouts fail explicitly. A completely outside region is ignored; when no
-active regions remain, the existing base-grid path is used. Transition
-construction preserves material/KOZ constraints and circle support cuts,
+KOZ polygon boundaries must also be orthogonal. Active seeds and intermediate
+layers must stay strictly inside the retained domain (including symmetry cuts)
+and clear of other regions. Contact or overlap at these stages raises an error.
+During shared final-layer construction, a front may terminate at the domain
+wall or join an opposing front when the adapter can form a conforming mesh.
+Collapsing holes and unsupported layouts raise an error. A completely outside
+region is ignored. When no active regions remain, the existing base-grid path
+is used. Transition construction preserves material/KOZ constraints and circle support cuts,
 then the existing circular operations and 3D extrusion run. The region's Z
 extent still has no effect on layer sizing.
 If a seed intersects an annulus that concentric-circle extension would rebuild,

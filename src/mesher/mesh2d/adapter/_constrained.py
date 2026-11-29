@@ -371,7 +371,7 @@ def _physical_gap(strips, tangent, normal, tol, limit):
     return above.min() - below.max() if len(above) and len(below) else np.inf
 
 
-def _sample_counts(faces, xy, fixed, size, ratio, size_at, cap, tol, limit, strips, prescribed):
+def _sample_counts(faces, xy, fixed, size, ratio, size_at, cap, tol, limit, strips, prescribed, parity_loops=()):
     owners = defaultdict(list)
     counts = {}
     for i, face in enumerate(faces):
@@ -391,7 +391,11 @@ def _sample_counts(faces, xy, fixed, size, ratio, size_at, cap, tol, limit, stri
                 midpoint = xy[a, axis] + .5 * vec[axis]
                 gap = _physical_gap(strips[axis], midpoint, center[1 - axis], tol, local * ratio)
                 nominal = min(local, gap / ratio)
-            n = 1 if key in fixed else max(1, ceil(abs(vec[axis]) / nominal - 1e-12))
+            # Subtracting world coordinates can put an exact pitch multiple
+            # several ulps above an integer after translation or a unit change.
+            magnitude = max(abs(xy[a, axis]), abs(xy[b, axis]))
+            slack = min(tol, 2 * abs(np.spacing(magnitude)))
+            n = 1 if key in fixed else max(1, ceil((abs(vec[axis]) - slack) / nominal - 1e-12))
             check_element_limit(n // 2, limit, stage="constrained_sampling", count_kind="lower_bound")
             counts[key] = max(counts.get(key, 1), n)
     inherited = {edge: prescribed[edge] for edge in counts if edge in prescribed}
@@ -405,18 +409,24 @@ def _sample_counts(faces, xy, fixed, size, ratio, size_at, cap, tol, limit, stri
     # Flip shared edge parities using a spanning tree with the exterior as a
     # free reservoir. Fixed edges are excluded even on open wall segments.
     outside = len(faces)
+    odd = [sum(counts[_edge(a, b)] for a, b in _edges(face)) % 2 for face in faces] + [0]
+    boundary_nodes = {}
+    for loop, parity in parity_loops:
+        if parity is not None:
+            edges = [_edge(a, b) for a, b in _edges(loop)]
+            boundary_nodes.update(dict.fromkeys(edges, len(odd)))
+            odd.append((sum(counts[e] for e in edges) - parity) % 2)
     graph = defaultdict(list)
     for edge, pair in owners.items():
         a, b = edge
         can_split = np.linalg.norm(xy[b] - xy[a]) > tol * (counts[edge] + 1)
         if edge not in protected and can_split:
             a = pair[0]
-            b = pair[1] if len(pair) == 2 else outside
+            b = pair[1] if len(pair) == 2 else boundary_nodes.get(edge, outside)
             graph[a].append((b, edge))
             graph[b].append((a, edge))
-    odd = [sum(counts[_edge(a, b)] for a, b in _edges(face)) % 2 for face in faces] + [0]
     parent = {}
-    for start in [outside, *range(len(faces))]:
+    for start in [outside, *range(len(odd))]:
         if start in parent:
             continue
         parent[start] = None
@@ -444,7 +454,7 @@ def _sample_counts(faces, xy, fixed, size, ratio, size_at, cap, tol, limit, stri
 def build_constrained_region(outer, holes=(), *, fixed_chains=(), pattern_lines=(), element_size,
                              min_expand_ratio=None, tolerance=None, max_added_elements=None,
                              size_at=None, max_transition_count=20, sizing_patterns=None, bridges=(),
-                             seam_front=None, physical_pattern_count=0):
+                             seam_front=None, physical_pattern_count=0, prefer_strips=False, boundary_parities=()):
     """Mesh a region. Fixed chains contain exact consecutive XY segments.
 
     An explicitly repeated first point closes a fixed chain. Returned node IDs
@@ -545,7 +555,8 @@ def build_constrained_region(outer, holes=(), *, fixed_chains=(), pattern_lines=
     def fill(partition, boundaries, *, patch=None, reuse=None):
         return _fill_partition(partition, boundaries, xy, fixed_edges, size, min_expand_ratio,
                                size_at, max_transition_count, policy, max_added_elements, strips,
-                               restore, len(remove), patch, reuse, measure=trial is not None)
+                               restore, len(remove), patch, reuse, measure=trial is not None, prefer_strips=prefer_strips,
+                               boundary_parities=boundary_parities)
 
     baseline, original = fill(faces, loops)
     if trial is None:
@@ -572,7 +583,8 @@ class _FaceSamples:
 
 
 def _fill_partition(faces, loops, xy, fixed_edges, size, min_expand_ratio, size_at, cap,
-                    policy, max_added_elements, strips, restore, removed_count, patch, reuse, *, measure):
+                    policy, max_added_elements, strips, restore, removed_count, patch, reuse, *, measure,
+                    prefer_strips=False, boundary_parities=()):
     tol = policy.absolute
     active = [i for i, face in enumerate(faces) if len(face) >= 3]
     rebuild = active if patch is None else [i for i in patch if len(faces[i]) >= 3]
@@ -581,7 +593,7 @@ def _fill_partition(faces, loops, xy, fixed_edges, size, min_expand_ratio, size_
     # actual quads outside it so parity repairs cannot propagate across it.
     prescribed = {_edge(a, b): reuse.counts[_edge(a, b)] for i in unchanged for a, b in _edges(faces[i])}
     counts = _sample_counts([faces[i] for i in rebuild], xy, fixed_edges, size, min_expand_ratio,
-                            size_at, cap, tol, max_added_elements, strips, prescribed)
+                            size_at, cap, tol, max_added_elements, strips, prescribed, zip(loops, boundary_parities))
     counts.update(prescribed)
     points = [p.copy() for p in xy] if reuse is None else list(reuse.points)
     lookup = {tuple(p): i for i, p in enumerate(points)}
@@ -616,7 +628,8 @@ def _fill_partition(faces, loops, xy, fixed_edges, size, min_expand_ratio, size_
                             stage="constrained_faces", count_kind="lower_bound")
         remaining = None if max_added_elements is None else max_added_elements - len(quads)
         try:
-            quads.extend(quadrangulate_face(ids, points, node, tol, remaining, unit_cache))
+            quads.extend(quadrangulate_face(ids, points, node, tol, remaining, unit_cache,
+                                          prefer_strips=prefer_strips))
         except ElementLimitExceeded as error:
             error.context["required_elements"] += len(quads)
             error.context["limit"] = max_added_elements

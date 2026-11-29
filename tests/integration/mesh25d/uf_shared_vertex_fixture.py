@@ -9,10 +9,15 @@ def uf_structure():
                                top_right=[30, 30, 0], thickness=4)
     for x, y in ((0, 0), (0, 10), (10, 10), (10, 20), (20, 0), (20, 20)):
         die = ProcessGeometryState.create()
-        die.initialize_box_layer(material="Si", bottom_left=[0, 0, 0],
-                                 top_right=[6, 6, 0], thickness=6)
+        die.initialize_box_layer(material="Si", bottom_left=[0, 0, 2],
+                                 top_right=[6, 6, 2], thickness=6)
+        die.add_bump(material="SnAg", density=100, direction="-z", stage="joined",
+                     geometry={"type": "box", "bottomLeft": [0, 0, 0],
+                               "topRight": [6, 6, 0], "thickness": 2})
         state.place_geometry_state(die, x=x, y=y, bottom_z=4, anchor="bottomLeft")
-    state.apply_under_fill(material="UF", thk=6, gap=14, key="uf")
+    result = state.apply_under_fill(material="UF", thk=6, gap=14, key="uf")
+    if result["gapBodyCount"] != 1:
+        raise AssertionError(f"Expected one gap UF body from the six joined dies, got {result}")
     return state.to_geometry_structure()
 
 

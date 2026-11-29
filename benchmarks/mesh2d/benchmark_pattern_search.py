@@ -183,9 +183,10 @@ def mesh_run(case, side, *, phase_memory=False):
         for owner in (_mesher, front, _contact):
             observe(owner, "_expansion_distances", "expansion")
         observe(_full, "_build_prepared_layer", "layer")
-        observe(_full, "mesh_contact_regions", "contact")
+        observe(_full.LocalLayers, "layer", "contact")
         observe(_contact.RegionGrowth, "advance", "contact_overlay")
         observe(_full, "_validate_complete", "final_validation")
+        observe(_full, "_check_edge_geometry", "final_edge_geometry")
         if case == "mm2":
             import mm2_optimize_v2 as example
             observe(example, "_minimum_fillet_gap", "fillet_gap")
