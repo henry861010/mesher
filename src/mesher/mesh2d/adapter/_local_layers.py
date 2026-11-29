@@ -6,14 +6,14 @@ from itertools import chain
 
 import numpy as np
 
-from ...tolerance import GeometryToleranceError
-from ..generators import generate_rectilinear_mesh_optimal
+from ...tolerance import GeometryToleranceError, canonicalize_points
 from ..generators._canonical import canonical_geometry
 from ._constrained import build_constrained_region
 from ._contact import FrontChain, RegionGrowth, Side
 from ._contact_bridge import build_contact_patch
 from ._contact_quality import relax_interior
-from ._free_faces import Loop, Face, anchored_loop, attach, free_faces, grid_faces, key, pairs
+from ._free_faces import (Loop, Face, anchored_loop, attach, free_faces, grid_faces, group_loops,
+                          key, pairs, subtract_footprints)
 from ._full_contact import _patch_patterns, measure_runs
 from ._full_geometry import ComplementDomain, section_outline_points, _interface_ids
 from ._full_sources import _repair_reservations, _stage_sources
@@ -116,14 +116,45 @@ class Ordinary:
     limited: set | None = None
 
 
+@dataclass
+class Clipped:
+    domain: ComplementDomain
+    loops: list[Loop]
+    index: int
+    reason: str
+    growth: RegionGrowth
+    bands: list[Face]
+
+    @property
+    def source(self):
+        return self.loops[self.index]
+
+
+class FinalInterfaces:
+    """Fixed edge samples and the working node IDs available for welding."""
+
+    def __init__(self):
+        self.points = set()
+        self.edges = set()
+        self.node_ids = {}
+
+    def add(self, xy, node_ids=None):
+        points = list(map(tuple, xy))
+        self.points.update(points)
+        self.edges.update(key(a, b) for a, b in pairs(points))
+        if node_ids is not None:
+            self.node_ids.update(zip(points, map(int, node_ids)))
+
+
 class LocalLayers:
-    def __init__(self, mesh, outlines, outer, patterns, options, build_layer):
+    def __init__(self, mesh, outlines, outer, patterns, options, build_layer, build_grid):
         self.mesh = mesh
         self.outer, self.patterns, self.options = outer, patterns, options
         self.policy = options['tolerance']
         self.cap = options['max_transition_count']
         self.floor, self.ratio = options['min_expand_ratio'], options['expand_ratio']
         self.build_layer = build_layer
+        self.build_grid = build_grid
         self.labels = {key(i, j): owner for owner, ids in enumerate(outlines) for i, j in pairs(ids)}
         self.count = len(outlines)
         self.group_ids = list(range(self.count))
@@ -352,7 +383,7 @@ class LocalLayers:
                     else:
                         holes[i] = front
             sweep_domain = ComplementDomain(domain.boundary_index, outer, domain.hole_boundary_indices, holes)
-            return ordinary, special, sweep_domain, loops
+            return trial, ordinary, special, sweep_domain, loops
 
     def plan_options(self):
         keys = ("min_expand_ratio", "small_element_size", "small_element_group_count",
@@ -388,21 +419,25 @@ class LocalLayers:
             if any(len(index.query(lo, hi)) for lo, hi in zip(lower, upper)):
                 yield a, b
 
-    def clipped(self, domain, loops, index, source, reason):
-        growth = self.advance_front(domain, source, index)
-        if growth.assignments is None:
-            return
+    def build_clipped(self, job, interfaces=None):
+        domain, loops, index, source = job.domain, job.loops, job.index, job.source
+        growth = job.growth
         bounds = np.array([[axis[0] for axis in growth.axes], [axis[-1] for axis in growth.axes]])
         nearby = self.patterns.regional_lines(bounds, self.policy.absolute)
         physical = PatternIndex([line for _, line in _patch_patterns(self.mesh, nearby, self.policy.absolute)])
-        anchors = {tuple(p): i for loop in loops for p, i in zip(loop.xy, loop.ids) if i is not None}
-        frozen = {key(tuple(p), tuple(q)) for loop in loops for p, q in fixed_segments(loop)}
+        source_nodes = {tuple(p): i for loop in loops for p, i in zip(loop.xy, loop.ids) if i is not None}
+        source_edges = {key(tuple(p), tuple(q)) for loop in loops for p, q in fixed_segments(loop)}
+        stations = source_nodes.keys() | set(map(tuple, self.outer))
         starts = self.mesh.element_count
         reports = []
-        for band in grid_faces(growth.axes, growth.assignments >= 0):
+        for band in job.bands:
+            anchors = source_nodes if interfaces is None else {**source_nodes, **interfaces.node_ids}
+            points = stations if interfaces is None else stations | interfaces.points
+            coordinates = np.asarray(list(points)).reshape(-1, 2)
+            frozen = source_edges if interfaces is None else source_edges | interfaces.edges
             fixed = []
             for loop in band.loops:
-                loop.xy = anchored_loop(loop.xy, np.asarray(list(anchors)))
+                loop.xy = anchored_loop(loop.xy, coordinates)
                 fixed.extend(np.asarray([a, b])
                              for a, b in pairs(list(map(tuple, loop.xy))) if key(a, b) in frozen)
             target = ComplementDomain(None, band.outer.xy, (), [h.xy for h in band.holes])
@@ -428,6 +463,8 @@ class LocalLayers:
             self.mesh, mapping = attach(self.mesh, patch.mesh, anchors)
             for ids in (patch.outer_outline, *patch.hole_outlines):
                 name_edges(self.mesh, list(map(int, mapping[ids])), [source], self.labels)
+                if interfaces is not None:
+                    interfaces.add(patch.mesh.nodes[ids, :2], mapping[ids])
             if runs_:
                 measure_runs(patch.mesh, runs_, self.policy.absolute)
             reports.extend(r for _, _, r in runs_)
@@ -437,7 +474,7 @@ class LocalLayers:
             record.update(line_policy_active=False, edge_widths=growth.widths[0].get(index, []))
             if reports:
                 record.setdefault('narrow_band_runs', []).extend(reports)
-        self.events.append(dict(kind='constrained_layer', reason=reason, layer_index=self.index, boundary_indices=members(source),
+        self.events.append(dict(kind='constrained_layer', reason=job.reason, layer_index=self.index, boundary_indices=members(source),
                                 target_size=self.size, added_elements=self.mesh.element_count-starts))
 
     @staticmethod
@@ -496,67 +533,102 @@ class LocalLayers:
         job.limited = {(r['source_edge'], r['source_index']) for r in plan.diagnostics['dense_mappings']
                        if r['gap_limited']}
 
-    def complete(self, jobs):
+    def plan_remainder(self, face, jobs, clipped):
+        """Subtract all swept footprints from this free face using only outlines."""
         by_edges = {boundary_key(j.source.ids): j for j in jobs}
+        matched = [by_edges.get(boundary_key(loop.ids)) if loop.closed_front else None
+                   for loop in face.loops]
         for job in jobs:
             try:
                 self.plan_target(job)
             except QuadLayerError as error:
                 raise self.local_error(error, [job.source])
-        # Every ordinary final front receives exactly the boundary subdivisions
-        # chosen by its surrounding grid; already meshed arcs are fixed chains.
-        for face in self.faces():
-            matched, fronts, fixed = [], [], []
-            anchors = {}
-            for loop in face.loops:
-                job = by_edges.get(boundary_key(loop.ids)) if loop.closed_front else None
-                matched.append(job)
-                fronts.append(loop.xy if job is None else job.target)
-                if job is None:
-                    fixed.extend(fixed_segments(loop))
-                    anchors.update((tuple(p), i) for p, i in zip(loop.xy, loop.ids) if i is not None)
-            _, fronts, _ = canonical_geometry(self.outer, fronts, self.patterns.lines, self.policy,
-                                              fixed_constraints=True, fixed_holes=[j is None for j in matched])
-            for j, p in zip(matched, fronts):
-                if j is not None:
-                    j.dense = {k: p[idx].copy() for k, idx in j.dense.items()}
-            lines = self.patterns.regional_lines(fronts[0], self.policy.absolute)
-            parities = [None if j is None else len(j.source.ids) % 2 for j in matched]
-            grid = None
-            if fixed:
-                lines = [p for _, p in _patch_patterns(self.mesh, lines, self.policy.absolute)]
+
+        fronts = [loop.xy if job is None else job.target for loop, job in zip(face.loops, matched)]
+        footprints = []
+        for job in clipped:
+            for band in job.bands:
+                for loop in band.loops:
+                    footprints.append((job.source, loop))
+                    fronts.append(loop.xy)
+        _, fronts, _ = canonical_geometry(
+            self.outer, fronts, self.patterns.lines, self.policy, fixed_constraints=True,
+            fixed_holes=[job is None for job in matched] + [False] * len(footprints))
+
+        ordinary, targets, boundaries, cuts = {}, [], [], []
+        for previous, job, points in zip(face.loops, matched, fronts):
+            if job is None:
+                boundaries.append(Loop(points, previous.ids, previous.owners))
             else:
-                trial = generate_rectilinear_mesh_optimal(self.size, fronts[0], holes=fronts[1:],
-                                                          pattern_lines=lines, tolerance=self.policy)
-                outlines = [trial.outer_outline, *trial.hole_outlines]
-                if all(p is None or len(ids) % 2 == p for p, ids in zip(parities, outlines)):
-                    grid = trial
-            if grid is None:
-                grid = build_constrained_region(
-                    fronts[0], fronts[1:], fixed_chains=fixed, pattern_lines=lines,
-                    element_size=self.size, tolerance=self.policy, max_added_elements=1_000_000,
-                    boundary_parities=parities)
-                relax_interior(grid.mesh, lines, self.policy.absolute)
-            for j, ids in zip(matched, [grid.outer_outline, *grid.hole_outlines]):
-                if j is None:
-                    continue
-                target = grid.mesh.nodes[ids]
-                staged = np.arange(self.mesh.node_count, self.mesh.node_count+len(ids), dtype=np.int64)
-                self.mesh.nodes = np.vstack((self.mesh.nodes, target))
-                try:
-                    built = self.ordinary(j, staged)
-                except QuadLayerError as error:
-                    raise self.local_error(error, [j.source])
-                mapped = _interface_ids(self.mesh, built, grid.mesh, ids)
-                anchors.update((tuple(p[:2]), int(i)) for p, i in zip(target, mapped))
-            outer_owners = members(face.outer)
-            owner = outer_owners[0] if len(outer_owners) == 1 else None
-            self.regions.append(dict(region_index=len(self.regions), diagnostics=grid.diagnostics,
+                job.dense = {k: points[idx].copy() for k, idx in job.dense.items()}
+                loop = Loop(points, [], [])
+                targets.append(loop)
+                ordinary[id(loop)] = job
+        for (source, loop), points in zip(footprints, fronts[len(matched):]):
+            loop.xy = points
+            reversed_points = points[::-1]
+            owners = label_points((reversed_points + np.roll(reversed_points, -1, axis=0)) / 2, [source])
+            cuts.append(Loop(reversed_points, [], owners))
+        free = boundaries
+        if cuts:
+            # Carry seam ends onto the exposed contour. Buried contacts can
+            # end inside frozen source edges and must not subdivide them.
+            contacts = {tuple(p) for job in clipped for edge in job.growth.constraints for p in edge}
+            points = np.asarray(list(contacts)).reshape(-1, 2)
+            fixed = np.vstack((*fronts, self.outer, self.patterns.lines.reshape(-1, 2)))
+            points = canonicalize_points(np.vstack((fixed, points)), self.policy,
+                                         fixed=np.arange(len(fixed) + len(points)) < len(fixed),
+                                         stage="final_layer_planning", source="sweep_contacts")[len(fixed):]
+            free = subtract_footprints(boundaries, cuts, np.unique(points, axis=0))
+        return [(region, [ordinary.get(id(loop)) for loop in region.loops])
+                for region in group_loops([*free, *targets])]
+
+    def complete(self, plans):
+        """Sample every remaining region before constructing any final band."""
+        regions, clipped_jobs = [], []
+        for face, jobs, clipped in plans:
+            interfaces = FinalInterfaces()
+            for region, matched in self.plan_remainder(face, jobs, clipped):
+                regions.append((region, matched, interfaces, bool(clipped)))
+            clipped_jobs.extend((job, interfaces) for job in clipped)
+        grids, fixed_targets = [], []
+        for region_index, (region, matched, interfaces, has_sweep) in enumerate(regions):
+            lines = self.patterns.regional_lines(region.outer.xy, self.policy.absolute)
+            if has_sweep:
+                lines = [p for _, p in _patch_patterns(self.mesh, lines, self.policy.absolute)]
+            grid = self.build_grid(self.size, region.outer.xy, [h.xy for h in region.holes],
+                                   lines, self.policy, self.index, region_index)
+            owners = []
+            for loop, job, ids in zip(region.loops, matched, [grid.outer_outline, *grid.hole_outlines]):
+                owners.append(members(loop if job is None else job.source))
+                if job is None:
+                    interfaces.add(grid.mesh.nodes[ids, :2])
+                else:
+                    fixed_targets.append((job, grid.mesh, ids, interfaces))
+            outer = owners[0]
+            owner = outer[0] if len(outer) == 1 else None
+            self.regions.append(dict(region_index=region_index, diagnostics=grid.diagnostics,
                                      boundary_index=owner, outer_boundary_index=owner,
-                                     outer_boundary_indices=outer_owners,
-                                     hole_boundary_indices=[o for h in face.holes for o in members(h)]))
-            # Snapshot fronts before appending the final complement.
-            self.pending.append((grid.mesh, anchors))
+                                     outer_boundary_indices=outer,
+                                     hole_boundary_indices=list(chain.from_iterable(owners[1:]))))
+            grids.append((grid.mesh, interfaces))
+
+        for job, interfaces in clipped_jobs:
+            try:
+                self.build_clipped(job, interfaces)
+            except QuadLayerError as error:
+                raise self.local_error(error, [job.source])
+        for job, grid, ids, interfaces in fixed_targets:
+            target = grid.nodes[ids]
+            staged = np.arange(self.mesh.node_count, self.mesh.node_count+len(ids), dtype=np.int64)
+            self.mesh.nodes = np.vstack((self.mesh.nodes, target))
+            try:
+                built = self.ordinary(job, staged)
+            except QuadLayerError as error:
+                raise self.local_error(error, [job.source])
+            mapped = _interface_ids(self.mesh, built, grid, ids)
+            interfaces.node_ids.update(zip(map(tuple, target[:, :2]), map(int, mapped)))
+        return grids
 
     def layer(self, size, previous, index, final):
         self.index, self.size = index, size
@@ -572,18 +644,28 @@ class LocalLayers:
             faces = self.faces()
             if not any(self.try_join(face, previous) for face in faces):
                 break
-        ordinary = []
+        ordinary, plans = [], []
         for face in faces:
-            jobs, special, domain, loops = self.prepare(face)
+            prepared, jobs, special, domain, loops = self.prepare(face)
             ordinary.extend(jobs)
+            clipped = []
             for i, loop, reason in special:
                 try:
-                    self.clipped(domain, loops, i, loop, reason)
+                    growth = self.advance_front(domain, loop, i)
+                    if growth.assignments is None:
+                        continue
+                    job = Clipped(domain, loops, i, reason, growth, grid_faces(growth.axes, growth.assignments >= 0))
+                    if final:
+                        clipped.append(job)
+                    else:
+                        self.build_clipped(job)
                 except QuadLayerError as err:
                     raise self.local_error(err, [loop])
-        self.pending = []
+            if final:
+                plans.append((prepared, jobs, clipped))
+        grids = []
         if final:
-            self.complete(ordinary)
+            grids = self.complete(plans)
         else:
             for job in ordinary:
                 try:
@@ -592,7 +674,8 @@ class LocalLayers:
                     raise self.local_error(err, [job.source])
         active = []
         chains = [[] for _ in self.records]
-        for face in self.faces():
+        remaining = self.faces()
+        for face in remaining:
             for loop in (part for contour in face.loops for part in front_parts(contour, self.group_ids)):
                 parts = list(split_chains(loop))
                 for owner, chain in parts:
@@ -607,6 +690,9 @@ class LocalLayers:
             check_element_limit(record['added_elements'], 1_000_000,
                                 stage='layer_construction', layer_index=index)
         self.active.append(active)
-        for patch, anchors in self.pending:
-            self.mesh, _ = attach(self.mesh, patch, anchors)
+        if grids:
+            anchors = {tuple(p): i for face in remaining for loop in face.loops
+                       for p, i in zip(loop.xy, loop.ids) if i is not None}
+            for grid, interfaces in grids:
+                self.mesh, _ = attach(self.mesh, grid, anchors | interfaces.node_ids)
         return chains, self.records

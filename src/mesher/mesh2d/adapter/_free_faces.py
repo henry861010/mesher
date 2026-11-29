@@ -1,6 +1,7 @@
 """Directed boundaries of unmeshed faces, including faces open onto the wall."""
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass
 
 import numpy as np
@@ -133,18 +134,56 @@ def grid_faces(axes, mask):
     return group_loops([Loop(logical_loop(np.asarray(loop)), [], []) for loop in cycles(edges)])
 
 
+def subtract_footprints(boundaries, footprints, contacts):
+    """Trace the remaining directed edges before any swept area is meshed.
+
+    The input traces are already oriented with remaining space on the left.
+    A long wall edge can coincide with several shorter footprint edges. Split
+    at their common stations so only the covered intervals cancel.
+    """
+    supports = defaultdict(list)
+    for loop in (*boundaries, *footprints):
+        for (a, b), owner in zip(pairs(list(map(tuple, loop.xy))), loop.owners):
+            axis = int(a[0] == b[0])
+            supports[axis, a[1-axis]].append((a[axis], b[axis], owner))
+    edges = {}
+    for (axis, support), spans in supports.items():
+        stations = sorted({s for a, b, _ in spans for s in (a, b)})
+        indices = {s: i for i, s in enumerate(stations)}
+        points = [(support, s) if axis else (s, support) for s in stations]
+        for a, b, owner in spans:
+            start, end = indices[a], indices[b]
+            step = 1 if end > start else -1
+            for i in range(start, end, step):
+                p, q = points[i], points[i+step]
+                if (q, p) in edges:
+                    del edges[q, p]
+                elif (p, q) in edges:
+                    raise QuadLayerError("planned transition regions overlap", code="topology_change")
+                else:
+                    edges[p, q] = owner
+    loops = []
+    for ring in cycles(edges):
+        points, owners = [], []
+        for a, b in pairs(ring):
+            section = _edge_stations(a, b, contacts)
+            points.extend(section)
+            owners.extend([edges[a, b]] * len(section))
+        loops.append(Loop(np.asarray(points), [], owners))
+    return loops
+
+
 def anchored_loop(points, anchors):
     """Insert ordered frozen vertices on each boundary segment before sampling."""
-    result = []
-    for a, b in pairs(list(points)):
-        axis = int(a[0] == b[0])
-        lo, hi = sorted((a[axis], b[axis]))
-        on = anchors[(anchors[:, 1-axis] == a[1-axis]) & (anchors[:, axis] > lo) & (anchors[:, axis] < hi)]
-        result.append(a)
-        if len(on):
-            mid = on[np.argsort(on[:, axis])]
-            result.extend(mid if a[axis] < b[axis] else mid[::-1])
-    return np.asarray(result)
+    return np.asarray([p for a, b in pairs(list(points)) for p in _edge_stations(a, b, anchors)])
+
+
+def _edge_stations(a, b, anchors):
+    axis = int(a[0] == b[0])
+    lo, hi = sorted((a[axis], b[axis]))
+    on = anchors[(anchors[:, 1-axis] == a[1-axis]) & (anchors[:, axis] > lo) & (anchors[:, axis] < hi)]
+    mid = on[np.argsort(on[:, axis])]
+    return [a, *(mid if a[axis] < b[axis] else mid[::-1])]
 
 
 def attach(mesh, patch_mesh, anchors, *, elements=None):

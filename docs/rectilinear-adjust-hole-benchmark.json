@@ -1,0 +1,888 @@
+{
+  "platform": "macOS-14.6-arm64-arm-64bit-Mach-O",
+  "machine": "arm64",
+  "python": "3.13.5",
+  "numpy": "2.5.2",
+  "samples": [
+    {
+      "case": "sparse",
+      "patterns": 500,
+      "holes": 0,
+      "max_elements": 100000,
+      "baseline": {
+        "runs": [
+          {
+            "candidate_comparisons": 4583,
+            "shared_grid_lines": 1390,
+            "competing_layouts": 0,
+            "node_count": 1224,
+            "element_count": 1111,
+            "quality": {
+              "minimum_edge_length": 0.9639999999999986,
+              "maximum_edge_length": 2.196,
+              "maximum_aspect_ratio": 2.196,
+              "minimum_scaled_jacobian": 0.999992000032
+            },
+            "seconds": 0.04814237495884299,
+            "peak_rss_mib": 37.375,
+            "mesh_sha256": "3beb99d11ce4b2558b2ad83e75f8fbcd669c770277258987be39478a5b8b9d87",
+            "aspect_ratio_ge_10": 0
+          },
+          {
+            "candidate_comparisons": 4583,
+            "shared_grid_lines": 1390,
+            "competing_layouts": 0,
+            "node_count": 1224,
+            "element_count": 1111,
+            "quality": {
+              "minimum_edge_length": 0.9639999999999986,
+              "maximum_edge_length": 2.196,
+              "maximum_aspect_ratio": 2.196,
+              "minimum_scaled_jacobian": 0.999992000032
+            },
+            "seconds": 0.047484375070780516,
+            "peak_rss_mib": 38.859375,
+            "mesh_sha256": "3beb99d11ce4b2558b2ad83e75f8fbcd669c770277258987be39478a5b8b9d87",
+            "aspect_ratio_ge_10": 0
+          },
+          {
+            "candidate_comparisons": 4583,
+            "shared_grid_lines": 1390,
+            "competing_layouts": 0,
+            "node_count": 1224,
+            "element_count": 1111,
+            "quality": {
+              "minimum_edge_length": 0.9639999999999986,
+              "maximum_edge_length": 2.196,
+              "maximum_aspect_ratio": 2.196,
+              "minimum_scaled_jacobian": 0.999992000032
+            },
+            "seconds": 0.047587750013917685,
+            "peak_rss_mib": 40.0,
+            "mesh_sha256": "3beb99d11ce4b2558b2ad83e75f8fbcd669c770277258987be39478a5b8b9d87",
+            "aspect_ratio_ge_10": 0
+          }
+        ],
+        "median_seconds": 0.047587750013917685,
+        "maximum_peak_rss_mib": 40.0
+      },
+      "runs": [
+        {
+          "candidate_comparisons": 4583,
+          "shared_grid_lines": 1390,
+          "competing_layouts": 0,
+          "node_count": 1224,
+          "element_count": 1111,
+          "quality": {
+            "minimum_edge_length": 0.9639999999999986,
+            "maximum_edge_length": 2.196,
+            "maximum_aspect_ratio": 2.196,
+            "minimum_scaled_jacobian": 0.999992000032
+          },
+          "boundary_candidate_comparisons": 0,
+          "boundary_intersection_checks": 0,
+          "boundary_projection_trials": 0,
+          "boundary_layout_evaluations": 0,
+          "layout_evaluations": 1,
+          "boundary_joins": 0,
+          "seconds": 0.048105542082339525,
+          "peak_rss_mib": 38.8125,
+          "mesh_sha256": "3beb99d11ce4b2558b2ad83e75f8fbcd669c770277258987be39478a5b8b9d87",
+          "aspect_ratio_ge_10": 0
+        },
+        {
+          "candidate_comparisons": 4583,
+          "shared_grid_lines": 1390,
+          "competing_layouts": 0,
+          "node_count": 1224,
+          "element_count": 1111,
+          "quality": {
+            "minimum_edge_length": 0.9639999999999986,
+            "maximum_edge_length": 2.196,
+            "maximum_aspect_ratio": 2.196,
+            "minimum_scaled_jacobian": 0.999992000032
+          },
+          "boundary_candidate_comparisons": 0,
+          "boundary_intersection_checks": 0,
+          "boundary_projection_trials": 0,
+          "boundary_layout_evaluations": 0,
+          "layout_evaluations": 1,
+          "boundary_joins": 0,
+          "seconds": 0.04820637498050928,
+          "peak_rss_mib": 38.125,
+          "mesh_sha256": "3beb99d11ce4b2558b2ad83e75f8fbcd669c770277258987be39478a5b8b9d87",
+          "aspect_ratio_ge_10": 0
+        },
+        {
+          "candidate_comparisons": 4583,
+          "shared_grid_lines": 1390,
+          "competing_layouts": 0,
+          "node_count": 1224,
+          "element_count": 1111,
+          "quality": {
+            "minimum_edge_length": 0.9639999999999986,
+            "maximum_edge_length": 2.196,
+            "maximum_aspect_ratio": 2.196,
+            "minimum_scaled_jacobian": 0.999992000032
+          },
+          "boundary_candidate_comparisons": 0,
+          "boundary_intersection_checks": 0,
+          "boundary_projection_trials": 0,
+          "boundary_layout_evaluations": 0,
+          "layout_evaluations": 1,
+          "boundary_joins": 0,
+          "seconds": 0.04797458299435675,
+          "peak_rss_mib": 39.078125,
+          "mesh_sha256": "3beb99d11ce4b2558b2ad83e75f8fbcd669c770277258987be39478a5b8b9d87",
+          "aspect_ratio_ge_10": 0
+        }
+      ],
+      "median_seconds": 0.048105542082339525,
+      "maximum_peak_rss_mib": 39.078125
+    },
+    {
+      "case": "sparse",
+      "patterns": 1000,
+      "holes": 0,
+      "max_elements": 100000,
+      "baseline": {
+        "runs": [
+          {
+            "candidate_comparisons": 9095,
+            "shared_grid_lines": 2880,
+            "competing_layouts": 0,
+            "node_count": 2244,
+            "element_count": 2121,
+            "quality": {
+              "minimum_edge_length": 0.9240000000000066,
+              "maximum_edge_length": 2.196,
+              "maximum_aspect_ratio": 2.196,
+              "minimum_scaled_jacobian": 0.9999920000319997
+            },
+            "seconds": 0.08993504103273153,
+            "peak_rss_mib": 45.78125,
+            "mesh_sha256": "893b5def450ab4dc2a667ea1cb1cd153214ce5182258f164a8701dcf62e08832",
+            "aspect_ratio_ge_10": 0
+          },
+          {
+            "candidate_comparisons": 9095,
+            "shared_grid_lines": 2880,
+            "competing_layouts": 0,
+            "node_count": 2244,
+            "element_count": 2121,
+            "quality": {
+              "minimum_edge_length": 0.9240000000000066,
+              "maximum_edge_length": 2.196,
+              "maximum_aspect_ratio": 2.196,
+              "minimum_scaled_jacobian": 0.9999920000319997
+            },
+            "seconds": 0.08955525001510978,
+            "peak_rss_mib": 44.09375,
+            "mesh_sha256": "893b5def450ab4dc2a667ea1cb1cd153214ce5182258f164a8701dcf62e08832",
+            "aspect_ratio_ge_10": 0
+          },
+          {
+            "candidate_comparisons": 9095,
+            "shared_grid_lines": 2880,
+            "competing_layouts": 0,
+            "node_count": 2244,
+            "element_count": 2121,
+            "quality": {
+              "minimum_edge_length": 0.9240000000000066,
+              "maximum_edge_length": 2.196,
+              "maximum_aspect_ratio": 2.196,
+              "minimum_scaled_jacobian": 0.9999920000319997
+            },
+            "seconds": 0.09029604098759592,
+            "peak_rss_mib": 45.0,
+            "mesh_sha256": "893b5def450ab4dc2a667ea1cb1cd153214ce5182258f164a8701dcf62e08832",
+            "aspect_ratio_ge_10": 0
+          }
+        ],
+        "median_seconds": 0.08993504103273153,
+        "maximum_peak_rss_mib": 45.78125
+      },
+      "runs": [
+        {
+          "candidate_comparisons": 9095,
+          "shared_grid_lines": 2880,
+          "competing_layouts": 0,
+          "node_count": 2244,
+          "element_count": 2121,
+          "quality": {
+            "minimum_edge_length": 0.9240000000000066,
+            "maximum_edge_length": 2.196,
+            "maximum_aspect_ratio": 2.196,
+            "minimum_scaled_jacobian": 0.9999920000319997
+          },
+          "boundary_candidate_comparisons": 0,
+          "boundary_intersection_checks": 0,
+          "boundary_projection_trials": 0,
+          "boundary_layout_evaluations": 0,
+          "layout_evaluations": 1,
+          "boundary_joins": 0,
+          "seconds": 0.090401791036129,
+          "peak_rss_mib": 44.71875,
+          "mesh_sha256": "893b5def450ab4dc2a667ea1cb1cd153214ce5182258f164a8701dcf62e08832",
+          "aspect_ratio_ge_10": 0
+        },
+        {
+          "candidate_comparisons": 9095,
+          "shared_grid_lines": 2880,
+          "competing_layouts": 0,
+          "node_count": 2244,
+          "element_count": 2121,
+          "quality": {
+            "minimum_edge_length": 0.9240000000000066,
+            "maximum_edge_length": 2.196,
+            "maximum_aspect_ratio": 2.196,
+            "minimum_scaled_jacobian": 0.9999920000319997
+          },
+          "boundary_candidate_comparisons": 0,
+          "boundary_intersection_checks": 0,
+          "boundary_projection_trials": 0,
+          "boundary_layout_evaluations": 0,
+          "layout_evaluations": 1,
+          "boundary_joins": 0,
+          "seconds": 0.09379875008016825,
+          "peak_rss_mib": 45.078125,
+          "mesh_sha256": "893b5def450ab4dc2a667ea1cb1cd153214ce5182258f164a8701dcf62e08832",
+          "aspect_ratio_ge_10": 0
+        },
+        {
+          "candidate_comparisons": 9095,
+          "shared_grid_lines": 2880,
+          "competing_layouts": 0,
+          "node_count": 2244,
+          "element_count": 2121,
+          "quality": {
+            "minimum_edge_length": 0.9240000000000066,
+            "maximum_edge_length": 2.196,
+            "maximum_aspect_ratio": 2.196,
+            "minimum_scaled_jacobian": 0.9999920000319997
+          },
+          "boundary_candidate_comparisons": 0,
+          "boundary_intersection_checks": 0,
+          "boundary_projection_trials": 0,
+          "boundary_layout_evaluations": 0,
+          "layout_evaluations": 1,
+          "boundary_joins": 0,
+          "seconds": 0.09001074987463653,
+          "peak_rss_mib": 46.359375,
+          "mesh_sha256": "893b5def450ab4dc2a667ea1cb1cd153214ce5182258f164a8701dcf62e08832",
+          "aspect_ratio_ge_10": 0
+        }
+      ],
+      "median_seconds": 0.090401791036129,
+      "maximum_peak_rss_mib": 46.359375
+    },
+    {
+      "case": "sparse",
+      "patterns": 2500,
+      "holes": 0,
+      "max_elements": 100000,
+      "baseline": {
+        "runs": [
+          {
+            "candidate_comparisons": 22619,
+            "shared_grid_lines": 7350,
+            "competing_layouts": 0,
+            "node_count": 5304,
+            "element_count": 5151,
+            "quality": {
+              "minimum_edge_length": 0.804000000000002,
+              "maximum_edge_length": 2.196,
+              "maximum_aspect_ratio": 2.4875671641741226,
+              "minimum_scaled_jacobian": 0.9999920000319997
+            },
+            "seconds": 0.22952862503007054,
+            "peak_rss_mib": 63.796875,
+            "mesh_sha256": "9902d4d18fbd79ad2cafa3306afca452d5a36e500e615b0bf7145db45c0d4408",
+            "aspect_ratio_ge_10": 0
+          },
+          {
+            "candidate_comparisons": 22619,
+            "shared_grid_lines": 7350,
+            "competing_layouts": 0,
+            "node_count": 5304,
+            "element_count": 5151,
+            "quality": {
+              "minimum_edge_length": 0.804000000000002,
+              "maximum_edge_length": 2.196,
+              "maximum_aspect_ratio": 2.4875671641741226,
+              "minimum_scaled_jacobian": 0.9999920000319997
+            },
+            "seconds": 0.2291627919767052,
+            "peak_rss_mib": 61.3125,
+            "mesh_sha256": "9902d4d18fbd79ad2cafa3306afca452d5a36e500e615b0bf7145db45c0d4408",
+            "aspect_ratio_ge_10": 0
+          },
+          {
+            "candidate_comparisons": 22619,
+            "shared_grid_lines": 7350,
+            "competing_layouts": 0,
+            "node_count": 5304,
+            "element_count": 5151,
+            "quality": {
+              "minimum_edge_length": 0.804000000000002,
+              "maximum_edge_length": 2.196,
+              "maximum_aspect_ratio": 2.4875671641741226,
+              "minimum_scaled_jacobian": 0.9999920000319997
+            },
+            "seconds": 0.23026391700841486,
+            "peak_rss_mib": 62.984375,
+            "mesh_sha256": "9902d4d18fbd79ad2cafa3306afca452d5a36e500e615b0bf7145db45c0d4408",
+            "aspect_ratio_ge_10": 0
+          }
+        ],
+        "median_seconds": 0.22952862503007054,
+        "maximum_peak_rss_mib": 63.796875
+      },
+      "runs": [
+        {
+          "candidate_comparisons": 22619,
+          "shared_grid_lines": 7350,
+          "competing_layouts": 0,
+          "node_count": 5304,
+          "element_count": 5151,
+          "quality": {
+            "minimum_edge_length": 0.804000000000002,
+            "maximum_edge_length": 2.196,
+            "maximum_aspect_ratio": 2.4875671641741226,
+            "minimum_scaled_jacobian": 0.9999920000319997
+          },
+          "boundary_candidate_comparisons": 0,
+          "boundary_intersection_checks": 0,
+          "boundary_projection_trials": 0,
+          "boundary_layout_evaluations": 0,
+          "layout_evaluations": 1,
+          "boundary_joins": 0,
+          "seconds": 0.2295487078372389,
+          "peak_rss_mib": 63.109375,
+          "mesh_sha256": "9902d4d18fbd79ad2cafa3306afca452d5a36e500e615b0bf7145db45c0d4408",
+          "aspect_ratio_ge_10": 0
+        },
+        {
+          "candidate_comparisons": 22619,
+          "shared_grid_lines": 7350,
+          "competing_layouts": 0,
+          "node_count": 5304,
+          "element_count": 5151,
+          "quality": {
+            "minimum_edge_length": 0.804000000000002,
+            "maximum_edge_length": 2.196,
+            "maximum_aspect_ratio": 2.4875671641741226,
+            "minimum_scaled_jacobian": 0.9999920000319997
+          },
+          "boundary_candidate_comparisons": 0,
+          "boundary_intersection_checks": 0,
+          "boundary_projection_trials": 0,
+          "boundary_layout_evaluations": 0,
+          "layout_evaluations": 1,
+          "boundary_joins": 0,
+          "seconds": 0.23171674995683134,
+          "peak_rss_mib": 62.71875,
+          "mesh_sha256": "9902d4d18fbd79ad2cafa3306afca452d5a36e500e615b0bf7145db45c0d4408",
+          "aspect_ratio_ge_10": 0
+        },
+        {
+          "candidate_comparisons": 22619,
+          "shared_grid_lines": 7350,
+          "competing_layouts": 0,
+          "node_count": 5304,
+          "element_count": 5151,
+          "quality": {
+            "minimum_edge_length": 0.804000000000002,
+            "maximum_edge_length": 2.196,
+            "maximum_aspect_ratio": 2.4875671641741226,
+            "minimum_scaled_jacobian": 0.9999920000319997
+          },
+          "boundary_candidate_comparisons": 0,
+          "boundary_intersection_checks": 0,
+          "boundary_projection_trials": 0,
+          "boundary_layout_evaluations": 0,
+          "layout_evaluations": 1,
+          "boundary_joins": 0,
+          "seconds": 0.22861712495796382,
+          "peak_rss_mib": 63.6875,
+          "mesh_sha256": "9902d4d18fbd79ad2cafa3306afca452d5a36e500e615b0bf7145db45c0d4408",
+          "aspect_ratio_ge_10": 0
+        }
+      ],
+      "median_seconds": 0.2295487078372389,
+      "maximum_peak_rss_mib": 63.6875
+    },
+    {
+      "case": "sparse",
+      "patterns": 5000,
+      "holes": 0,
+      "max_elements": 100000,
+      "baseline": {
+        "runs": [
+          {
+            "candidate_comparisons": 45169,
+            "shared_grid_lines": 14800,
+            "competing_layouts": 0,
+            "node_count": 10404,
+            "element_count": 10201,
+            "quality": {
+              "minimum_edge_length": 0.6040000000000134,
+              "maximum_edge_length": 2.196,
+              "maximum_aspect_ratio": 3.311264900655555,
+              "minimum_scaled_jacobian": 0.9999920000319997
+            },
+            "seconds": 0.47998204198665917,
+            "peak_rss_mib": 90.3125,
+            "mesh_sha256": "ac3ca418a614163b72f9fb022b005eecb20eae6d85818e623bd3076d9f38f7ca",
+            "aspect_ratio_ge_10": 0
+          },
+          {
+            "candidate_comparisons": 45169,
+            "shared_grid_lines": 14800,
+            "competing_layouts": 0,
+            "node_count": 10404,
+            "element_count": 10201,
+            "quality": {
+              "minimum_edge_length": 0.6040000000000134,
+              "maximum_edge_length": 2.196,
+              "maximum_aspect_ratio": 3.311264900655555,
+              "minimum_scaled_jacobian": 0.9999920000319997
+            },
+            "seconds": 0.48939937516115606,
+            "peak_rss_mib": 89.796875,
+            "mesh_sha256": "ac3ca418a614163b72f9fb022b005eecb20eae6d85818e623bd3076d9f38f7ca",
+            "aspect_ratio_ge_10": 0
+          },
+          {
+            "candidate_comparisons": 45169,
+            "shared_grid_lines": 14800,
+            "competing_layouts": 0,
+            "node_count": 10404,
+            "element_count": 10201,
+            "quality": {
+              "minimum_edge_length": 0.6040000000000134,
+              "maximum_edge_length": 2.196,
+              "maximum_aspect_ratio": 3.311264900655555,
+              "minimum_scaled_jacobian": 0.9999920000319997
+            },
+            "seconds": 0.4823751668445766,
+            "peak_rss_mib": 88.6875,
+            "mesh_sha256": "ac3ca418a614163b72f9fb022b005eecb20eae6d85818e623bd3076d9f38f7ca",
+            "aspect_ratio_ge_10": 0
+          }
+        ],
+        "median_seconds": 0.4823751668445766,
+        "maximum_peak_rss_mib": 90.3125
+      },
+      "runs": [
+        {
+          "candidate_comparisons": 45169,
+          "shared_grid_lines": 14800,
+          "competing_layouts": 0,
+          "node_count": 10404,
+          "element_count": 10201,
+          "quality": {
+            "minimum_edge_length": 0.6040000000000134,
+            "maximum_edge_length": 2.196,
+            "maximum_aspect_ratio": 3.311264900655555,
+            "minimum_scaled_jacobian": 0.9999920000319997
+          },
+          "boundary_candidate_comparisons": 0,
+          "boundary_intersection_checks": 0,
+          "boundary_projection_trials": 0,
+          "boundary_layout_evaluations": 0,
+          "layout_evaluations": 1,
+          "boundary_joins": 0,
+          "seconds": 0.48064937512390316,
+          "peak_rss_mib": 93.953125,
+          "mesh_sha256": "ac3ca418a614163b72f9fb022b005eecb20eae6d85818e623bd3076d9f38f7ca",
+          "aspect_ratio_ge_10": 0
+        },
+        {
+          "candidate_comparisons": 45169,
+          "shared_grid_lines": 14800,
+          "competing_layouts": 0,
+          "node_count": 10404,
+          "element_count": 10201,
+          "quality": {
+            "minimum_edge_length": 0.6040000000000134,
+            "maximum_edge_length": 2.196,
+            "maximum_aspect_ratio": 3.311264900655555,
+            "minimum_scaled_jacobian": 0.9999920000319997
+          },
+          "boundary_candidate_comparisons": 0,
+          "boundary_intersection_checks": 0,
+          "boundary_projection_trials": 0,
+          "boundary_layout_evaluations": 0,
+          "layout_evaluations": 1,
+          "boundary_joins": 0,
+          "seconds": 0.49634854099713266,
+          "peak_rss_mib": 92.484375,
+          "mesh_sha256": "ac3ca418a614163b72f9fb022b005eecb20eae6d85818e623bd3076d9f38f7ca",
+          "aspect_ratio_ge_10": 0
+        },
+        {
+          "candidate_comparisons": 45169,
+          "shared_grid_lines": 14800,
+          "competing_layouts": 0,
+          "node_count": 10404,
+          "element_count": 10201,
+          "quality": {
+            "minimum_edge_length": 0.6040000000000134,
+            "maximum_edge_length": 2.196,
+            "maximum_aspect_ratio": 3.311264900655555,
+            "minimum_scaled_jacobian": 0.9999920000319997
+          },
+          "boundary_candidate_comparisons": 0,
+          "boundary_intersection_checks": 0,
+          "boundary_projection_trials": 0,
+          "boundary_layout_evaluations": 0,
+          "layout_evaluations": 1,
+          "boundary_joins": 0,
+          "seconds": 0.4760265410877764,
+          "peak_rss_mib": 91.875,
+          "mesh_sha256": "ac3ca418a614163b72f9fb022b005eecb20eae6d85818e623bd3076d9f38f7ca",
+          "aspect_ratio_ge_10": 0
+        }
+      ],
+      "median_seconds": 0.48064937512390316,
+      "maximum_peak_rss_mib": 93.953125
+    },
+    {
+      "case": "dense",
+      "patterns": 5000,
+      "holes": 0,
+      "max_elements": 100000,
+      "baseline": {
+        "runs": [
+          {
+            "rejection": "max_elements exceeded: limit=100000, required_at_least=102500, stage=mandatory_crossings",
+            "seconds": 0.06361233303323388,
+            "peak_rss_mib": 43.234375
+          },
+          {
+            "rejection": "max_elements exceeded: limit=100000, required_at_least=102500, stage=mandatory_crossings",
+            "seconds": 0.0633559578564018,
+            "peak_rss_mib": 43.453125
+          },
+          {
+            "rejection": "max_elements exceeded: limit=100000, required_at_least=102500, stage=mandatory_crossings",
+            "seconds": 0.06334345787763596,
+            "peak_rss_mib": 44.25
+          }
+        ],
+        "median_seconds": 0.0633559578564018,
+        "maximum_peak_rss_mib": 44.25
+      },
+      "runs": [
+        {
+          "rejection": "max_elements exceeded: limit=100000, required_at_least=102500, stage=mandatory_crossings",
+          "boundary_candidate_comparisons": 0,
+          "boundary_intersection_checks": 0,
+          "boundary_projection_trials": 0,
+          "boundary_layout_evaluations": 0,
+          "layout_evaluations": 0,
+          "boundary_joins": 0,
+          "seconds": 0.06337920785881579,
+          "peak_rss_mib": 43.25
+        },
+        {
+          "rejection": "max_elements exceeded: limit=100000, required_at_least=102500, stage=mandatory_crossings",
+          "boundary_candidate_comparisons": 0,
+          "boundary_intersection_checks": 0,
+          "boundary_projection_trials": 0,
+          "boundary_layout_evaluations": 0,
+          "layout_evaluations": 0,
+          "boundary_joins": 0,
+          "seconds": 0.06327866693027318,
+          "peak_rss_mib": 44.359375
+        },
+        {
+          "rejection": "max_elements exceeded: limit=100000, required_at_least=102500, stage=mandatory_crossings",
+          "boundary_candidate_comparisons": 0,
+          "boundary_intersection_checks": 0,
+          "boundary_projection_trials": 0,
+          "boundary_layout_evaluations": 0,
+          "layout_evaluations": 0,
+          "boundary_joins": 0,
+          "seconds": 0.06376341683790088,
+          "peak_rss_mib": 42.171875
+        }
+      ],
+      "median_seconds": 0.06337920785881579,
+      "maximum_peak_rss_mib": 44.359375
+    },
+    {
+      "case": "mixed",
+      "patterns": 5000,
+      "holes": 400,
+      "max_elements": 1000000,
+      "baseline": {
+        "runs": [
+          {
+            "candidate_comparisons": 556,
+            "shared_grid_lines": 0,
+            "competing_layouts": 0,
+            "node_count": 53494,
+            "element_count": 52050,
+            "quality": {
+              "minimum_edge_length": 0.04999999999998295,
+              "maximum_edge_length": 4.0,
+              "maximum_aspect_ratio": 80.00000000002728,
+              "minimum_scaled_jacobian": 1.0
+            },
+            "seconds": 0.68314945907332,
+            "peak_rss_mib": 111.859375,
+            "mesh_sha256": "4b12543237ce1d04923e84a218220c0758e2f0c84784237bd95ddccbcbf0783a",
+            "aspect_ratio_ge_10": 8359
+          },
+          {
+            "candidate_comparisons": 556,
+            "shared_grid_lines": 0,
+            "competing_layouts": 0,
+            "node_count": 53494,
+            "element_count": 52050,
+            "quality": {
+              "minimum_edge_length": 0.04999999999998295,
+              "maximum_edge_length": 4.0,
+              "maximum_aspect_ratio": 80.00000000002728,
+              "minimum_scaled_jacobian": 1.0
+            },
+            "seconds": 0.6916235419921577,
+            "peak_rss_mib": 117.84375,
+            "mesh_sha256": "4b12543237ce1d04923e84a218220c0758e2f0c84784237bd95ddccbcbf0783a",
+            "aspect_ratio_ge_10": 8359
+          },
+          {
+            "candidate_comparisons": 556,
+            "shared_grid_lines": 0,
+            "competing_layouts": 0,
+            "node_count": 53494,
+            "element_count": 52050,
+            "quality": {
+              "minimum_edge_length": 0.04999999999998295,
+              "maximum_edge_length": 4.0,
+              "maximum_aspect_ratio": 80.00000000002728,
+              "minimum_scaled_jacobian": 1.0
+            },
+            "seconds": 0.6835727910511196,
+            "peak_rss_mib": 125.1875,
+            "mesh_sha256": "4b12543237ce1d04923e84a218220c0758e2f0c84784237bd95ddccbcbf0783a",
+            "aspect_ratio_ge_10": 8359
+          }
+        ],
+        "median_seconds": 0.6835727910511196,
+        "maximum_peak_rss_mib": 125.1875
+      },
+      "runs": [
+        {
+          "candidate_comparisons": 556,
+          "shared_grid_lines": 960,
+          "competing_layouts": 0,
+          "node_count": 43254,
+          "element_count": 42151,
+          "quality": {
+            "minimum_edge_length": 0.5,
+            "maximum_edge_length": 4.0000000000000036,
+            "maximum_aspect_ratio": 8.0,
+            "minimum_scaled_jacobian": 0.9987523388778442
+          },
+          "boundary_candidate_comparisons": 16244,
+          "boundary_intersection_checks": 20732,
+          "boundary_projection_trials": 6,
+          "boundary_layout_evaluations": 3,
+          "layout_evaluations": 4,
+          "boundary_joins": 960,
+          "seconds": 3.5570374159142375,
+          "peak_rss_mib": 196.203125,
+          "mesh_sha256": "70afa814bffaa7af3fa71ea6e311213bf31291da1cf8eb17bb1766b047944934",
+          "aspect_ratio_ge_10": 0
+        },
+        {
+          "candidate_comparisons": 556,
+          "shared_grid_lines": 960,
+          "competing_layouts": 0,
+          "node_count": 43254,
+          "element_count": 42151,
+          "quality": {
+            "minimum_edge_length": 0.5,
+            "maximum_edge_length": 4.0000000000000036,
+            "maximum_aspect_ratio": 8.0,
+            "minimum_scaled_jacobian": 0.9987523388778442
+          },
+          "boundary_candidate_comparisons": 16244,
+          "boundary_intersection_checks": 20732,
+          "boundary_projection_trials": 6,
+          "boundary_layout_evaluations": 3,
+          "layout_evaluations": 4,
+          "boundary_joins": 960,
+          "seconds": 3.5775524999480695,
+          "peak_rss_mib": 199.671875,
+          "mesh_sha256": "70afa814bffaa7af3fa71ea6e311213bf31291da1cf8eb17bb1766b047944934",
+          "aspect_ratio_ge_10": 0
+        },
+        {
+          "candidate_comparisons": 556,
+          "shared_grid_lines": 960,
+          "competing_layouts": 0,
+          "node_count": 43254,
+          "element_count": 42151,
+          "quality": {
+            "minimum_edge_length": 0.5,
+            "maximum_edge_length": 4.0000000000000036,
+            "maximum_aspect_ratio": 8.0,
+            "minimum_scaled_jacobian": 0.9987523388778442
+          },
+          "boundary_candidate_comparisons": 16244,
+          "boundary_intersection_checks": 20732,
+          "boundary_projection_trials": 6,
+          "boundary_layout_evaluations": 3,
+          "layout_evaluations": 4,
+          "boundary_joins": 960,
+          "seconds": 3.5675822079647332,
+          "peak_rss_mib": 182.609375,
+          "mesh_sha256": "70afa814bffaa7af3fa71ea6e311213bf31291da1cf8eb17bb1766b047944934",
+          "aspect_ratio_ge_10": 0
+        }
+      ],
+      "median_seconds": 3.5675822079647332,
+      "maximum_peak_rss_mib": 199.671875
+    },
+    {
+      "case": "mixed",
+      "patterns": 5000,
+      "holes": 800,
+      "max_elements": 1000000,
+      "baseline": {
+        "runs": [
+          {
+            "candidate_comparisons": 516,
+            "shared_grid_lines": 0,
+            "competing_layouts": 0,
+            "node_count": 56549,
+            "element_count": 54073,
+            "quality": {
+              "minimum_edge_length": 0.04999999999998295,
+              "maximum_edge_length": 4.0,
+              "maximum_aspect_ratio": 80.00000000002728,
+              "minimum_scaled_jacobian": 1.0
+            },
+            "seconds": 0.8270964580588043,
+            "peak_rss_mib": 121.203125,
+            "mesh_sha256": "6fab6b4f8ebc29a82afce819b8eab8b0275cb35060342a346cf240144676304d",
+            "aspect_ratio_ge_10": 10259
+          },
+          {
+            "candidate_comparisons": 516,
+            "shared_grid_lines": 0,
+            "competing_layouts": 0,
+            "node_count": 56549,
+            "element_count": 54073,
+            "quality": {
+              "minimum_edge_length": 0.04999999999998295,
+              "maximum_edge_length": 4.0,
+              "maximum_aspect_ratio": 80.00000000002728,
+              "minimum_scaled_jacobian": 1.0
+            },
+            "seconds": 0.8267509159632027,
+            "peak_rss_mib": 132.40625,
+            "mesh_sha256": "6fab6b4f8ebc29a82afce819b8eab8b0275cb35060342a346cf240144676304d",
+            "aspect_ratio_ge_10": 10259
+          },
+          {
+            "candidate_comparisons": 516,
+            "shared_grid_lines": 0,
+            "competing_layouts": 0,
+            "node_count": 56549,
+            "element_count": 54073,
+            "quality": {
+              "minimum_edge_length": 0.04999999999998295,
+              "maximum_edge_length": 4.0,
+              "maximum_aspect_ratio": 80.00000000002728,
+              "minimum_scaled_jacobian": 1.0
+            },
+            "seconds": 0.8248939579352736,
+            "peak_rss_mib": 126.671875,
+            "mesh_sha256": "6fab6b4f8ebc29a82afce819b8eab8b0275cb35060342a346cf240144676304d",
+            "aspect_ratio_ge_10": 10259
+          }
+        ],
+        "median_seconds": 0.8267509159632027,
+        "maximum_peak_rss_mib": 132.40625
+      },
+      "runs": [
+        {
+          "candidate_comparisons": 516,
+          "shared_grid_lines": 1760,
+          "competing_layouts": 0,
+          "node_count": 42248,
+          "element_count": 40529,
+          "quality": {
+            "minimum_edge_length": 0.5,
+            "maximum_edge_length": 4.000000000000007,
+            "maximum_aspect_ratio": 8.0,
+            "minimum_scaled_jacobian": 0.9987523388778442
+          },
+          "boundary_candidate_comparisons": 22830,
+          "boundary_intersection_checks": 30718,
+          "boundary_projection_trials": 71,
+          "boundary_layout_evaluations": 1,
+          "layout_evaluations": 2,
+          "boundary_joins": 1760,
+          "seconds": 7.739050125004724,
+          "peak_rss_mib": 196.3125,
+          "mesh_sha256": "8c82fb28789a0ee19210000eb41306b7b8e7538e3723a0441ace4204bccf6918",
+          "aspect_ratio_ge_10": 0
+        },
+        {
+          "candidate_comparisons": 516,
+          "shared_grid_lines": 1760,
+          "competing_layouts": 0,
+          "node_count": 42248,
+          "element_count": 40529,
+          "quality": {
+            "minimum_edge_length": 0.5,
+            "maximum_edge_length": 4.000000000000007,
+            "maximum_aspect_ratio": 8.0,
+            "minimum_scaled_jacobian": 0.9987523388778442
+          },
+          "boundary_candidate_comparisons": 22830,
+          "boundary_intersection_checks": 30718,
+          "boundary_projection_trials": 71,
+          "boundary_layout_evaluations": 1,
+          "layout_evaluations": 2,
+          "boundary_joins": 1760,
+          "seconds": 8.054949833080173,
+          "peak_rss_mib": 191.625,
+          "mesh_sha256": "8c82fb28789a0ee19210000eb41306b7b8e7538e3723a0441ace4204bccf6918",
+          "aspect_ratio_ge_10": 0
+        },
+        {
+          "candidate_comparisons": 516,
+          "shared_grid_lines": 1760,
+          "competing_layouts": 0,
+          "node_count": 42248,
+          "element_count": 40529,
+          "quality": {
+            "minimum_edge_length": 0.5,
+            "maximum_edge_length": 4.000000000000007,
+            "maximum_aspect_ratio": 8.0,
+            "minimum_scaled_jacobian": 0.9987523388778442
+          },
+          "boundary_candidate_comparisons": 22830,
+          "boundary_intersection_checks": 30718,
+          "boundary_projection_trials": 71,
+          "boundary_layout_evaluations": 1,
+          "layout_evaluations": 2,
+          "boundary_joins": 1760,
+          "seconds": 7.874388917116448,
+          "peak_rss_mib": 171.25,
+          "mesh_sha256": "8c82fb28789a0ee19210000eb41306b7b8e7538e3723a0441ace4204bccf6918",
+          "aspect_ratio_ge_10": 0
+        }
+      ],
+      "median_seconds": 7.874388917116448,
+      "maximum_peak_rss_mib": 196.3125
+    }
+  ]
+}

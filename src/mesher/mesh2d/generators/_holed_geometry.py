@@ -366,6 +366,25 @@ class OrthogonalDomain:
                 return owner
         return None
 
+    def boundary_spans(self, axis, coordinate, start, end):
+        """Indexed collinear boundary intervals touching a finite segment."""
+        index = self._axes[axis]
+        entries = index.parallel.get(coordinate, ())
+        starts = index.parallel_starts.get(coordinate, ())
+        first = max(0, bisect_left(starts, start) - 1)
+        for j in range(first, bisect_right(starts, end)):
+            if entries[j][1] >= start:
+                yield entries[j]
+
+    def boundary_edge_owner(self, axis, coordinate, start, end):
+        """Owner of one closed interval on a straight logical boundary edge."""
+        index = self._axes[axis]
+        entries = index.parallel.get(coordinate, ())
+        j = bisect_right(index.parallel_starts.get(coordinate, ()), start) - 1
+        if j >= 0 and end <= entries[j][1]:
+            return entries[j][2]
+        return None
+
     def contains(self, point) -> bool:
         point = _xy(point, "point")
         if self.boundary_owner(point) is not None:

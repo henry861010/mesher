@@ -36,7 +36,7 @@ def prepare(mesh,*args,**kwargs):
     active_mesh=mesh
     return result
 original=front._normalize_outline_o
-original_grid=_full.generate_rectilinear_mesh_optimal
+original_grid=_full.generate_rectilinear_mesh_adjust
 count=0
 
 def grid(*args,**kwargs):
@@ -61,7 +61,7 @@ def normalize(outline_o,data):
         np.savez_compressed(output / 'failing_target.npz',nodes=active_mesh.nodes,elements=active_mesh.elements,ids=ids,points=points,tol=data['tol'],origin=data['origin'],scale=data['scale'])
         raise
 try:
-    with patch.object(front,'_normalize_outline_o',normalize), patch.object(_full,'generate_rectilinear_mesh_optimal',grid):
+    with patch.object(front,'_normalize_outline_o',normalize), patch.object(_full,'generate_rectilinear_mesh_adjust',grid):
         # _mesher imported this function directly; patch its binding as well.
         from mesher.mesh2d.adapter.layer import _mesher
         with patch.object(_mesher,'_normalize_outline_o',normalize), patch.object(_mesher,'_prepare',prepare):

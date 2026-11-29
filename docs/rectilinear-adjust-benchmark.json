@@ -1,0 +1,244 @@
+{
+  "platform": "macOS-14.6-arm64-arm-64bit-Mach-O",
+  "machine": "arm64",
+  "python": "3.13.5",
+  "numpy": "2.5.2",
+  "budget": 100000,
+  "samples": [
+    {
+      "patterns": 500,
+      "dense": false,
+      "runs": [
+        {
+          "candidate_comparisons": 4583,
+          "shared_grid_lines": 1390,
+          "competing_layouts": 0,
+          "element_count": 1111,
+          "quality": {
+            "minimum_edge_length": 0.9639999999999986,
+            "maximum_edge_length": 2.196,
+            "maximum_aspect_ratio": 2.196,
+            "minimum_scaled_jacobian": 0.999992000032
+          },
+          "seconds": 0.047061874996870756,
+          "peak_rss_mib": 39.546875,
+          "mesh_sha256": "3beb99d11ce4b2558b2ad83e75f8fbcd669c770277258987be39478a5b8b9d87"
+        },
+        {
+          "candidate_comparisons": 4583,
+          "shared_grid_lines": 1390,
+          "competing_layouts": 0,
+          "element_count": 1111,
+          "quality": {
+            "minimum_edge_length": 0.9639999999999986,
+            "maximum_edge_length": 2.196,
+            "maximum_aspect_ratio": 2.196,
+            "minimum_scaled_jacobian": 0.999992000032
+          },
+          "seconds": 0.04798691580072045,
+          "peak_rss_mib": 37.28125,
+          "mesh_sha256": "3beb99d11ce4b2558b2ad83e75f8fbcd669c770277258987be39478a5b8b9d87"
+        },
+        {
+          "candidate_comparisons": 4583,
+          "shared_grid_lines": 1390,
+          "competing_layouts": 0,
+          "element_count": 1111,
+          "quality": {
+            "minimum_edge_length": 0.9639999999999986,
+            "maximum_edge_length": 2.196,
+            "maximum_aspect_ratio": 2.196,
+            "minimum_scaled_jacobian": 0.999992000032
+          },
+          "seconds": 0.04728145897388458,
+          "peak_rss_mib": 38.421875,
+          "mesh_sha256": "3beb99d11ce4b2558b2ad83e75f8fbcd669c770277258987be39478a5b8b9d87"
+        }
+      ],
+      "median_seconds": 0.04728145897388458,
+      "maximum_peak_rss_mib": 39.546875
+    },
+    {
+      "patterns": 1000,
+      "dense": false,
+      "runs": [
+        {
+          "candidate_comparisons": 9095,
+          "shared_grid_lines": 2880,
+          "competing_layouts": 0,
+          "element_count": 2121,
+          "quality": {
+            "minimum_edge_length": 0.9240000000000066,
+            "maximum_edge_length": 2.196,
+            "maximum_aspect_ratio": 2.196,
+            "minimum_scaled_jacobian": 0.9999920000319997
+          },
+          "seconds": 0.08819033298641443,
+          "peak_rss_mib": 44.40625,
+          "mesh_sha256": "893b5def450ab4dc2a667ea1cb1cd153214ce5182258f164a8701dcf62e08832"
+        },
+        {
+          "candidate_comparisons": 9095,
+          "shared_grid_lines": 2880,
+          "competing_layouts": 0,
+          "element_count": 2121,
+          "quality": {
+            "minimum_edge_length": 0.9240000000000066,
+            "maximum_edge_length": 2.196,
+            "maximum_aspect_ratio": 2.196,
+            "minimum_scaled_jacobian": 0.9999920000319997
+          },
+          "seconds": 0.08714729198254645,
+          "peak_rss_mib": 44.171875,
+          "mesh_sha256": "893b5def450ab4dc2a667ea1cb1cd153214ce5182258f164a8701dcf62e08832"
+        },
+        {
+          "candidate_comparisons": 9095,
+          "shared_grid_lines": 2880,
+          "competing_layouts": 0,
+          "element_count": 2121,
+          "quality": {
+            "minimum_edge_length": 0.9240000000000066,
+            "maximum_edge_length": 2.196,
+            "maximum_aspect_ratio": 2.196,
+            "minimum_scaled_jacobian": 0.9999920000319997
+          },
+          "seconds": 0.08801724994555116,
+          "peak_rss_mib": 44.546875,
+          "mesh_sha256": "893b5def450ab4dc2a667ea1cb1cd153214ce5182258f164a8701dcf62e08832"
+        }
+      ],
+      "median_seconds": 0.08801724994555116,
+      "maximum_peak_rss_mib": 44.546875
+    },
+    {
+      "patterns": 2500,
+      "dense": false,
+      "runs": [
+        {
+          "candidate_comparisons": 22619,
+          "shared_grid_lines": 7350,
+          "competing_layouts": 0,
+          "element_count": 5151,
+          "quality": {
+            "minimum_edge_length": 0.804000000000002,
+            "maximum_edge_length": 2.196,
+            "maximum_aspect_ratio": 2.4875671641741226,
+            "minimum_scaled_jacobian": 0.9999920000319997
+          },
+          "seconds": 0.231198790948838,
+          "peak_rss_mib": 62.296875,
+          "mesh_sha256": "9902d4d18fbd79ad2cafa3306afca452d5a36e500e615b0bf7145db45c0d4408"
+        },
+        {
+          "candidate_comparisons": 22619,
+          "shared_grid_lines": 7350,
+          "competing_layouts": 0,
+          "element_count": 5151,
+          "quality": {
+            "minimum_edge_length": 0.804000000000002,
+            "maximum_edge_length": 2.196,
+            "maximum_aspect_ratio": 2.4875671641741226,
+            "minimum_scaled_jacobian": 0.9999920000319997
+          },
+          "seconds": 0.23204899998381734,
+          "peak_rss_mib": 62.96875,
+          "mesh_sha256": "9902d4d18fbd79ad2cafa3306afca452d5a36e500e615b0bf7145db45c0d4408"
+        },
+        {
+          "candidate_comparisons": 22619,
+          "shared_grid_lines": 7350,
+          "competing_layouts": 0,
+          "element_count": 5151,
+          "quality": {
+            "minimum_edge_length": 0.804000000000002,
+            "maximum_edge_length": 2.196,
+            "maximum_aspect_ratio": 2.4875671641741226,
+            "minimum_scaled_jacobian": 0.9999920000319997
+          },
+          "seconds": 0.23174062510952353,
+          "peak_rss_mib": 61.875,
+          "mesh_sha256": "9902d4d18fbd79ad2cafa3306afca452d5a36e500e615b0bf7145db45c0d4408"
+        }
+      ],
+      "median_seconds": 0.23174062510952353,
+      "maximum_peak_rss_mib": 62.96875
+    },
+    {
+      "patterns": 5000,
+      "dense": false,
+      "runs": [
+        {
+          "candidate_comparisons": 45169,
+          "shared_grid_lines": 14800,
+          "competing_layouts": 0,
+          "element_count": 10201,
+          "quality": {
+            "minimum_edge_length": 0.6040000000000134,
+            "maximum_edge_length": 2.196,
+            "maximum_aspect_ratio": 3.311264900655555,
+            "minimum_scaled_jacobian": 0.9999920000319997
+          },
+          "seconds": 0.4814339589793235,
+          "peak_rss_mib": 91.015625,
+          "mesh_sha256": "ac3ca418a614163b72f9fb022b005eecb20eae6d85818e623bd3076d9f38f7ca"
+        },
+        {
+          "candidate_comparisons": 45169,
+          "shared_grid_lines": 14800,
+          "competing_layouts": 0,
+          "element_count": 10201,
+          "quality": {
+            "minimum_edge_length": 0.6040000000000134,
+            "maximum_edge_length": 2.196,
+            "maximum_aspect_ratio": 3.311264900655555,
+            "minimum_scaled_jacobian": 0.9999920000319997
+          },
+          "seconds": 0.4775311250705272,
+          "peak_rss_mib": 92.796875,
+          "mesh_sha256": "ac3ca418a614163b72f9fb022b005eecb20eae6d85818e623bd3076d9f38f7ca"
+        },
+        {
+          "candidate_comparisons": 45169,
+          "shared_grid_lines": 14800,
+          "competing_layouts": 0,
+          "element_count": 10201,
+          "quality": {
+            "minimum_edge_length": 0.6040000000000134,
+            "maximum_edge_length": 2.196,
+            "maximum_aspect_ratio": 3.311264900655555,
+            "minimum_scaled_jacobian": 0.9999920000319997
+          },
+          "seconds": 0.4758195001631975,
+          "peak_rss_mib": 90.375,
+          "mesh_sha256": "ac3ca418a614163b72f9fb022b005eecb20eae6d85818e623bd3076d9f38f7ca"
+        }
+      ],
+      "median_seconds": 0.4775311250705272,
+      "maximum_peak_rss_mib": 92.796875
+    },
+    {
+      "patterns": 5000,
+      "dense": true,
+      "runs": [
+        {
+          "rejection": "max_elements exceeded: limit=100000, required_at_least=102500, stage=mandatory_crossings",
+          "seconds": 0.06384900002740324,
+          "peak_rss_mib": 42.984375
+        },
+        {
+          "rejection": "max_elements exceeded: limit=100000, required_at_least=102500, stage=mandatory_crossings",
+          "seconds": 0.06381395901553333,
+          "peak_rss_mib": 43.015625
+        },
+        {
+          "rejection": "max_elements exceeded: limit=100000, required_at_least=102500, stage=mandatory_crossings",
+          "seconds": 0.06324391695670784,
+          "peak_rss_mib": 41.890625
+        }
+      ],
+      "median_seconds": 0.06381395901553333,
+      "maximum_peak_rss_mib": 43.015625
+    }
+  ]
+}

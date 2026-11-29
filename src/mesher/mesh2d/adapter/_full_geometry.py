@@ -49,7 +49,7 @@ def section_outline_points(plan) -> np.ndarray:
 
     def canonical(point):
         # Planning restores each seam independently to world coordinates.
-        # Correct roundoff only in its fixed coordinate so the optimal grid
+        # Correct roundoff only in its fixed coordinate so the surrounding grid
         # receives exactly orthogonal geometry with every tangent anchor.
         point = np.asarray(point, dtype=float).copy()
         local = (point - origin) / scale

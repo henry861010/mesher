@@ -1,6 +1,7 @@
 """End-to-end coverage of transactional, conforming full adaptive meshes."""
 
 from collections import Counter
+from contextlib import ExitStack
 import unittest
 from unittest.mock import patch
 
@@ -10,6 +11,8 @@ from mesher import Mesh2D
 from mesher.mesh2d.adapter import (
     FullAdaptiveMeshResult,
     QuadLayerError,
+    _full,
+    _local_layers,
     generate_full_adaptive_mesh,
 )
 from mesher.mesh2d.editor import EditorMesh2D
@@ -209,6 +212,104 @@ class FullAdaptiveMeshTests(unittest.TestCase):
         result = self.run_full(_cell_mesh(_block()), [0.5], _rectangle(-2, -2, 4, 4))
         self.assertEqual(len(result.diagnostics["global_regions"]), 1)
 
+    def test_adjusted_global_grid_supplies_complete_fixed_hole_interface(self):
+        result = self.run_full(_cell_mesh(_block()), [0.5], _rectangle(-2, -2, 4, 4))
+        self.assertEqual(result.diagnostics["global_regions"][0]["diagnostics"]["strategy"], "adjusted")
+        self.assertEqual(len(result.layer_outlines[0]), 1)
+
+    def test_staggered_hole_interfaces_share_all_edges_with_last_layer(self):
+        mesh = _cell_mesh(_block() | _block(12, 0))
+        right_top = (mesh.nodes[:, 0] >= 6) & (mesh.nodes[:, 1] == 2)
+        mesh.nodes[right_top, 1] += .1
+        result = self.run_full(mesh, [.5], _rectangle(-2, -2, 10, 4))
+        region, = result.diagnostics["global_regions"]
+        counts = region["diagnostics"]["boundary_node_counts_after"]
+        interfaces = result.layer_outlines[-1]
+        self.assertEqual(len(interfaces), 2)
+        self.assertCountEqual([len(ring) for ring in interfaces], counts[1:])
+        self.assertTrue(all(len(ring) % 2 == 0 for ring in interfaces))
+
+    def test_clipped_transition_shares_adjusted_seam_and_freely_samples_wall(self):
+        result = self.run_full(_cell_mesh(_block()), [.5], _rectangle(-.25, -1.5, 3.5, 3.5),
+                               pattern_lines=[[(2.9, .75), (3.3, .75)]])
+        chain, = result.front_chains[0][0]
+        self.assertFalse(chain.closed)
+        xy = result.mesh.nodes[:, :2]
+        seam_node, = np.flatnonzero(np.all(xy == [2.5, .75], axis=1))
+        self.assertIn(seam_node, chain.nodes)
+        ends = xy[np.asarray(chain.nodes)[[0, -1]]]
+        np.testing.assert_array_equal(ends[:, 0], [-.25, -.25])
+        wall = xy[result.outer_outline]
+        low, high = sorted(ends[:, 1])
+        wall = wall[(wall[:, 0] == -.25) & (wall[:, 1] >= low) & (wall[:, 1] <= high)]
+        self.assertGreater(len(wall), 2)
+        self.assertEqual((len(chain.nodes) - 1 + len(wall) - 1) % 2, 0)
+        self.assertEqual(result.diagnostics["global_regions"][0]["diagnostics"]["strategy"], "adjusted")
+
+    def test_wall_keeps_prescribed_vertex_after_contact_in_an_earlier_layer(self):
+        wall_point = [-.25, .123]
+        outer = [*list(_rectangle(-.25, -1.5, 3.5, 3.5)), wall_point]
+        result = self.run_full(_cell_mesh(_block()), [.35, .5], outer)
+        self.assertIn(tuple(wall_point), map(tuple, result.mesh.nodes[result.outer_outline, :2]))
+        self.assertTrue(all(not layer[0][0].closed for layer in result.front_chains))
+        self.assertEqual(result.diagnostics["global_regions"][0]["diagnostics"]["strategy"], "adjusted")
+
+    def test_all_remaining_regions_are_generated_before_any_final_transition(self):
+        # A ring clipped at the left wall has both an outer open transition and
+        # a closed transition around its hole. Both grids must already exist.
+        events = []
+
+        def trace(original, name):
+            def call(*args, **kwargs):
+                events.append(name)
+                return original(*args, **kwargs)
+            return call
+
+        with ExitStack() as stack:
+            for owner, method, label in (
+                (_full, "generate_rectilinear_mesh_adjust", "grid"),
+                (_local_layers.LocalLayers, "build_clipped", "clipped"),
+                (_local_layers.LocalLayers, "ordinary", "ordinary"),
+            ):
+                stack.enter_context(patch.object(owner, method, trace(getattr(owner, method), label)))
+            self.run_full(_ring(), [.5], _rectangle(-.25, -1.5, 7.5, 7.5))
+        self.assertEqual(events[:2], ["grid", "grid"])
+        self.assertCountEqual(events[2:], ["clipped", "ordinary"])
+
+    def test_terminal_gap_repair_precedes_adjusted_grid(self):
+        mesh = _cell_mesh(_block() | _block(9, 0), spacing=1.)
+        adjusted = _full.generate_rectilinear_mesh_adjust
+        with patch.object(_local_layers, "build_join", wraps=_local_layers.build_join) as repair:
+            def build_grid(*args, **kwargs):
+                self.assertTrue(repair.called)
+                return adjusted(*args, **kwargs)
+            with patch.object(_full, "generate_rectilinear_mesh_adjust", side_effect=build_grid) as grid:
+                result = self.run_full(mesh, [1., 2.], _rectangle(-4, -4, 17, 8))
+        grid.assert_called_once()
+        event, = result.diagnostics["contact_events"]
+        self.assertEqual((event["kind"], event["layer_index"], event["repair_size"]), ("region_merge", 1, 1.))
+
+    def test_clipped_transition_can_fill_entire_domain(self):
+        with patch.object(_full, "generate_rectilinear_mesh_adjust") as grid:
+            result = self.run_full(_cell_mesh(_block()), [.5], _rectangle(-.25, -.25, 2.25, 2.25))
+        grid.assert_not_called()
+        self.assertEqual(result.diagnostics["global_regions"], [])
+        self.assertEqual(result.front_chains[-1][0], [])
+
+    def test_local_grid_and_subsequent_clipped_transition_fail_atomically(self):
+        for owner, method in [(_full, "generate_rectilinear_mesh_adjust"),
+                              (_local_layers.LocalLayers, "build_clipped")]:
+            with self.subTest(method=method):
+                mesh = _cell_mesh(_block())
+                source = self._snapshot(mesh)
+                with patch.object(owner, method, side_effect=ValueError("injected failure")):
+                    with self.assertRaisesRegex(QuadLayerError, "injected failure") as caught:
+                        generate_full_adaptive_mesh(mesh, [.5], outer_outline=_rectangle(-.25, -1.5, 3.5, 3.5))
+                self.assertEqual(caught.exception.context["layer_index"], 0)
+                if owner is _full:
+                    self.assertEqual(caught.exception.context["global_region_index"], 0)
+                self.assert_unchanged(mesh, source)
+
     def test_small_tolerance_allows_small_scale_geometry(self):
         outer = _rectangle(-2e-4, -2e-4, 4e-4, 4e-4)
         mesh = _cell_mesh(_block(), spacing=5e-5)
@@ -352,7 +453,7 @@ class FullAdaptiveMeshTests(unittest.TestCase):
         cells = np.array([[i, (i + 1) % 5, 5 + (i + 1) % 5, 5 + i] for i in range(5)], dtype=np.int32)
         mesh = Mesh2D(np.vstack((outer, inner)), cells)
         snapshot = self._snapshot(mesh)
-        with patch("mesher.mesh2d.adapter._full.generate_rectilinear_mesh_optimal") as generator:
+        with patch("mesher.mesh2d.adapter._full.generate_rectilinear_mesh_adjust") as generator:
             with self.assertRaises(QuadLayerError):
                 generate_full_adaptive_mesh(mesh, [0.25], outer_outline=_rectangle(-2, -2, 8, 8))
         generator.assert_not_called()
@@ -362,7 +463,7 @@ class FullAdaptiveMeshTests(unittest.TestCase):
         mesh = _cell_mesh(_block())
         snapshot = self._snapshot(mesh)
         failure = ValueError("injected global construction failure")
-        with patch("mesher.mesh2d.adapter._full.generate_rectilinear_mesh_optimal", side_effect=failure) as generator:
+        with patch("mesher.mesh2d.adapter._full.generate_rectilinear_mesh_adjust", side_effect=failure) as generator:
             with self.assertRaises(QuadLayerError) as caught:
                 generate_full_adaptive_mesh(mesh, [0.5, 0.75], outer_outline=_rectangle(-3, -3, 5, 5))
         generator.assert_called_once()

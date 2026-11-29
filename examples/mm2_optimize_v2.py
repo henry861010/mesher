@@ -106,7 +106,7 @@ def main():
     if not args.no_show:
         from mesher.mesh2d.visualization import view_mesh
 
-        view_mesh(mesh, element_indices=below_threshold)
+        view_mesh(mesh, element_indices=below_threshold, die_boxes=v1._get_die_boxes())
 
 
 if __name__ == "__main__":

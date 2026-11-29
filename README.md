@@ -320,13 +320,26 @@ See the [algorithm and input contract](docs/holed-rectilinear.md), or run
 to compare local meshing with full coordinate projection. Add
 `--no-show --plot output.png --diagnostics output.json` to save the comparison.
 
+## Adjusted rectilinear Quad4 grids
+
+`generate_rectilinear_mesh_adjust(target_edge_size, outer_outline, *, holes=(), pattern_lines=())`
+can connect nearby offset hole sides and finite pattern segments across a
+visible material gap. The input sides stay on their original normalized
+coordinates. It returns a conforming Quad4 mesh and complete, independently even
+boundary rings. `max_adjust_angle` (degrees) and `max_adjust_distance` control
+which grid lines may share a connector. The target size limits every physical
+edge, including diagonal edges.
+
+See the [API, illustrated comparison and 5,000-pattern benchmark](docs/rectilinear-adjust.md).
+
 ## Full adaptive mesh
 
 `generate_full_adaptive_mesh()` completes a global orthogonal domain around
 existing focus meshes. Every exterior grows outward and every internal hole
 grows inward once per supplied size. Multiple disconnected focus regions and
 islands nested inside holes are supported. The remaining exterior and hole
-cores are filled with `generate_rectilinear_mesh_optimal()` using the last size.
+cores are filled with `generate_rectilinear_mesh_adjust()` using the last size
+and its default adjustment distance and angle.
 
 ```python
 from mesher.mesh2d.adapter import generate_full_adaptive_mesh
@@ -349,9 +362,13 @@ first_boundary_last_layer = result.layer_outlines[-1][0]  # Complete node-ID loo
 ```
 
 Sizes must be a nonempty sequence of finite positive numbers; repeated and
-decreasing values retain their input order. The global generator fixes the
-complete interface nodes **before** the final transition layer is built.
-That layer uses exactly those nodes and edges. Original coordinates, node IDs,
+decreasing values retain their input order. On the last layer, the adapter
+first completes any gap repairs and plans the transition footprints, clipping
+them at physical walls. It meshes every remaining region **before** building
+the final transitions. Each transition shares the exact nodes and edges of
+the adjusted grid. Its free wall segments can gain nodes to satisfy Quad4
+parity. A footprint that fills an entire void needs no surrounding grid.
+Original coordinates, node IDs,
 and elements remain unchanged; only matching interface nodes are shared.
 All calls are staged on a private mesh, with one final commit. Any failure
 leaves the caller's arrays unchanged.

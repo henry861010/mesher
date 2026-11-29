@@ -1,7 +1,7 @@
 """Connect the imprinted cow mesh to the surrounding non-cow grid.
 
 Run from the repository root:
-    PYTHONPATH=src venv/bin/python examples/debug_imprint_line.py
+    PYTHONPATH=src venv/bin/python examples/mm2_optimize_v1.py
 
 Fillet preparation uses the optional process-flow dependencies (kernel and Shapely).
 """
@@ -275,5 +275,5 @@ if __name__ == "__main__":
     element_indices = np.where(jacobian_ratios < j_criteria)[0]
     print(f"MIN Jacobian ratio: {np.min(jacobian_ratios)}. {len(element_indices)}element are smaller than {j_criteria}")
     
-    view_mesh(mesh, element_indices=element_indices)
+    view_mesh(mesh, element_indices=element_indices, die_boxes=_get_die_boxes())
     

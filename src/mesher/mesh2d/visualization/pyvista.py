@@ -239,6 +239,8 @@ def view_mesh(
     reference_circles=None,
     reference_boxes=None,
     reference_lines=None,
+    *,
+    die_boxes=None,
 ):
     """Display a mesh with highlighted elements, nodes, and an XY offset readout.
 
@@ -251,8 +253,7 @@ def view_mesh(
     mesh:
         Mesh2D to display.
     element_indices:
-        Zero-based element indices to highlight in red. All other elements
-        are shown in light blue.
+        Zero-based element indices to highlight in red, including those in a die.
     node_indices:
         Zero-based node indices to highlight in yellow.
     reference_circles:
@@ -264,6 +265,10 @@ def view_mesh(
     reference_lines:
         One line ``[[x1, y1], [x2, y2]]`` or a sequence of lines to draw as
         bold blue reference lines.
+    die_boxes:
+        One footprint ``(xmin, ymin, xmax, ymax)`` or a sequence of footprints.
+        Faces whose vertex mean lies inside or on a footprint are yellow.
+        Other unhighlighted faces are light blue.
     """
     if not isinstance(mesh, Mesh2D):
         raise TypeError("mesh must be a Mesh2D instance")
@@ -293,6 +298,10 @@ def view_mesh(
         reference_lines,
     )
 
+    boxes = _normalize_reference_geometry(die_boxes, (4,), "die_boxes")
+    if np.any(boxes[:, :2] > boxes[:, 2:]):
+        raise ValueError("die_boxes minimum coordinates must not exceed their maxima")
+
     # Initialize the interactive plotter
     plotter = pv.Plotter()
     if poly_data.n_cells:
@@ -302,6 +311,11 @@ def view_mesh(
             np.array([173, 216, 230], dtype=np.uint8),
             (poly_data.n_cells, 1),
         )
+        if boxes.size:
+            x, y = poly_data.cell_centers(vertex=False).points[:, :2].T
+            for xmin, ymin, xmax, ymax in boxes:
+                inside = (xmin <= x) & (x <= xmax) & (ymin <= y) & (y <= ymax)
+                cell_colors[inside] = [255, 255, 0]
         cell_colors[selected_element_indices] = np.array(
             [255, 0, 0],
             dtype=np.uint8,

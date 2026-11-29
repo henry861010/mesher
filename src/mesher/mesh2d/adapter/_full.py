@@ -11,7 +11,7 @@ import numpy as np
 from ...tolerance import GeometryTolerance, GeometryToleranceError, resolve_tolerance, within_distance
 from numpy.typing import NDArray
 
-from ..generators import generate_rectilinear_mesh_optimal
+from ..generators import generate_rectilinear_mesh_adjust
 from ..generators._canonical import canonical_geometry
 from ..model import Mesh2D
 from ._contact import FrontChain
@@ -108,6 +108,12 @@ def _inputs(element_sizes, expand_ratio, pattern_lines):
     if not np.all(np.isfinite(patterns)):
         raise ValueError("pattern_lines must contain finite XY coordinates")
     return sizes, float(expand_ratio), patterns
+
+
+def _build_global_grid(size, outer, holes, patterns, policy, layer_index, region_index):
+    return _call(lambda: generate_rectilinear_mesh_adjust(
+        size, outer, holes=holes, pattern_lines=patterns, tolerance=policy),
+        stage="global_meshing", layer_index=layer_index, global_region_index=region_index)
 
 
 def _assemble(working, final_outlines, regions):
@@ -270,9 +276,11 @@ def generate_full_adaptive_mesh(
 
     Each original exterior grows outward and each hole grows inward once per
     size, in the supplied order (equal and decreasing sizes are allowed). The
-    final size also controls rectilinear completion of every remaining void.
-    The global generator determines the final transition's exact boundary
-    nodes before that transition is built. Nested focus islands are supported.
+    final size also controls adjusted rectilinear completion of every remaining
+    void. After gap repairs, all final footprints are planned, including clipped
+    wall contacts. The adjusted grids supply the exact shared boundary nodes
+    before any final transition is built. Free wall segments can be subdivided
+    to satisfy Quad4 parity. Nested focus islands are supported.
 
     Sources must have convex CCW Quad4s, Z=0, and even boundary segment counts.
     Source boundaries follow the single-layer near-axis contract. The global
@@ -384,7 +392,7 @@ def generate_full_adaptive_mesh(
                                small_element_size=small_element_size, small_element_group_count=small_element_group_count,
                                dense_mapping_angle=dense_mapping_angle, dense_min_gap_ratio=dense_min_gap_ratio)
                 local = LocalLayers(sources.mesh, sources.outlines, topology.outer_outline, pattern_index,
-                                    options, _build_prepared_layer)
+                                    options, _build_prepared_layer, _build_global_grid)
                 local.initial_repairs = sources.repairs
         if local is not None:
             final = layer_index == len(sizes) - 1
@@ -464,12 +472,9 @@ def generate_full_adaptive_mesh(
     regions, global_diagnostics = [], []
     targets = [None] * len(outlines)
     for region_index, domain in enumerate(complement_domains(topology, fronts)):
-        result = _call(lambda: generate_rectilinear_mesh_optimal(
-                            final_size, domain.outer_outline, holes=domain.holes,
-                            pattern_lines=pattern_index.regional_lines(
-                                domain.outer_outline, policy.absolute), tolerance=topology.tolerance),
-                       stage="global_meshing", layer_index=final_index,
-                       global_region_index=region_index)
+        lines = pattern_index.regional_lines(domain.outer_outline, policy.absolute)
+        result = _build_global_grid(final_size, domain.outer_outline, domain.holes, lines,
+                                    policy, final_index, region_index)
         if domain.boundary_index is not None:
             targets[domain.boundary_index] = result.mesh.nodes[result.outer_outline, :2].copy()
         for boundary_index, hole_ids in zip(domain.hole_boundary_indices, result.hole_outlines):

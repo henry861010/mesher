@@ -133,6 +133,23 @@ class PublicIntegrationTests(unittest.TestCase):
         self.assertTrue(plotter.add_mesh.call_args.kwargs["rgb"])
         plotter.add_points.assert_not_called()
 
+    def test_view_mesh_colors_die_faces_and_prioritizes_red_highlights(self):
+        mesh = Mesh2D(
+            nodes=np.array([[x, y, 0.] for x in range(5) for y in (0, 3)]),
+            elements=np.array([[0, 2, 1, 1], [2, 4, 5, 3],
+                               [4, 6, 7, 5], [6, 8, 9, 7]]),
+        )
+        # The triangle's three vertices average to y=1, on the first die.
+        boxes = [(0, 0, 1, 1), (2, 0, 4, 3)]
+        with patch("mesher.mesh2d.visualization.pyvista.pv.Plotter") as plotter:
+            view_mesh(mesh, element_indices=[3], die_boxes=boxes)
+
+        displayed_mesh = plotter.return_value.add_mesh.call_args.args[0]
+        np.testing.assert_array_equal(
+            displayed_mesh.cell_data["face_colors"],
+            [[255, 255, 0], [173, 216, 230], [255, 255, 0], [255, 0, 0]],
+        )
+
     def test_view_mesh_highlights_requested_nodes_in_yellow(self):
         mesh = Mesh2D(
             nodes=np.array(

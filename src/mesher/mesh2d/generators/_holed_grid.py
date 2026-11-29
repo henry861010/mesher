@@ -17,6 +17,16 @@ def _fits_size(length, target):
     return length <= target or math.isclose(length, target, rel_tol=_SIZE_RTOL)
 
 
+class ElementBudgetExceeded(ValueError):
+    """A proven lower bound on the number of elements at a specific stage."""
+
+    def __init__(self, limit, required, stage):
+        self.required = required
+        self.stage = stage
+        super().__init__(f"max_elements exceeded: limit={limit}, "
+                         f"required_at_least={required}, stage={stage}")
+
+
 class _ElementBudget:
     def __init__(self, limit=1_000_000):
         if isinstance(limit, (bool, np.bool_)):
@@ -30,10 +40,7 @@ class _ElementBudget:
 
     def check(self, count, stage):
         if count > self.limit:
-            raise ValueError(
-                f"max_elements exceeded: limit={self.limit}, "
-                f"required_at_least={count}, stage={stage}"
-            )
+            raise ElementBudgetExceeded(self.limit, count, stage)
         # A connected planar Quad4 domain has E <= 2V, independently of
         # boundary count. Reject only a proven index-capacity excess here;
         # assembly checks the actual node count before casting connectivity.
