@@ -29,7 +29,8 @@ class LayerSources:
         return [data["_repair_diagnostics"] for data in self.prepared]
 
 
-def _repair_reservations(working, outlines, loops, spaces, size, patterns, ratio, floor, policy):
+def _repair_reservations(working, outlines, loops, spaces, size, patterns, ratio, floor, policy,
+                         *, joined_oblique=(), joined_owners=()):
     """Reserve competing repair proposals before any owner can consume a gap."""
     # Slot mouths and stair caps stay inside their owner's bounding box.
     # Disjoint owners need no second candidate-discovery pass.
@@ -42,9 +43,9 @@ def _repair_reservations(working, outlines, loops, spaces, size, patterns, ratio
     features, footprints = [], []
     for owner, outline in enumerate(outlines):
         original, polygons = (None, [])
-        if neighbours[owner]:
+        if neighbours[owner] and owner not in joined_oblique:
             original, polygons = _repair_proposals(working, outline, size, patterns, ratio, policy,
-                                                   floor, spaces[owner], owner)
+                                                   floor, spaces[owner], owner, geometric_order=owner in joined_owners)
         features.append(original)
         footprints.append(polygons)
     reservations = [[(j, polygon) for j in nearby for polygon in footprints[j]] for nearby in neighbours]
@@ -66,16 +67,16 @@ def _owner_spaces(topology, loops, *, exact=False):
 
 
 def _stage_sources(working, outlines, spaces, features, reservations, size, patterns, ratio, floor,
-                   policy, *, orthogonal_owners=(), skip_repairs=()):
+                   policy, *, orthogonal_owners=(), skip_repairs=(), joined_oblique=(), joined_owners=()):
     prepared, repaired = [], []
     for owner, outline in enumerate(outlines):
         try:
             data, _, source = _prepare_layer_source(
                 working, outline, size, patterns, ratio, policy, min_expand_ratio=floor,
                 max_added_elements=1_000_000, free_space=spaces[owner], source_owner=owner,
-                repair_slots=owner not in skip_repairs,
+                repair_slots=owner not in skip_repairs and owner not in joined_oblique, geometric_order=owner in joined_owners,
                 repair_features=features[owner], reserved_repairs=reservations[owner], defer_blocked=True,
-                orthogonal_repairs_only=owner in orthogonal_owners)
+                orthogonal_repairs_only=owner in orthogonal_owners, joined_oblique=owner in joined_oblique)
         except QuadLayerError as error:
             error.context.setdefault("boundary_index", owner)
             raise

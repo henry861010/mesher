@@ -186,7 +186,7 @@ class _AABBIndex:
                         yield index
 
 
-def _validate_boundaries(corner_loops, tolerance, stats):
+def _validate_boundaries(corner_loops, tolerance, stats, point_contacts=()):
     segments = []
     boxes = []
     for owner, loop in enumerate(corner_loops):
@@ -212,6 +212,13 @@ def _validate_boundaries(corner_loops, tolerance, stats):
             stats["validation_pairs"] += 1
             if _segment_distance(a, b, c, d) > tolerance:
                 continue
+            if point_contacts and owner != other_owner:
+                shared = {tuple(a), tuple(b)} & {tuple(c), tuple(d)} & point_contacts
+                if shared:
+                    overlap = np.minimum(np.maximum(a, b), np.maximum(c, d)) - np.maximum(
+                        np.minimum(a, b), np.minimum(c, d))
+                    if np.all(overlap == 0):
+                        continue
             if owner == other_owner:
                 name = "outer_outline" if owner == 0 else f"holes[{owner - 1}]"
                 raise ValueError(
@@ -315,7 +322,8 @@ class OrthogonalDomain:
     exclude all boundary points, including isolated tangential contacts.
     """
 
-    def __init__(self, outer_outline, holes=(), tolerance: GeometryTolerance | float | None = None):
+    def __init__(self, outer_outline, holes=(), tolerance: GeometryTolerance | float | None = None,
+                 *, _point_contacts=frozenset()):
         self.policy = resolve_tolerance(tolerance)
         tolerance = self.policy.absolute
         self.tolerance = tolerance
@@ -334,19 +342,20 @@ class OrthogonalDomain:
         self.stats = {"validation_pairs": 0, "section_edges": 0, "interval_edges": 0,
                       "interval_queries": 0, "interval_cache_hits": 0, "boundary_queries": 0}
         corner_loops = [_logical_corners(loop) for loop in self.loops]
-        _validate_boundaries(corner_loops, tolerance, self.stats)
+        _validate_boundaries(corner_loops, tolerance, self.stats, _point_contacts)
         loop_boxes = [(float(np.min(loop[:, 0])), float(np.min(loop[:, 1])),
                        float(np.max(loop[:, 0])), float(np.max(loop[:, 1])))
                       for loop in corner_loops]
         loop_index = _AABBIndex(loop_boxes)
         for owner, hole in enumerate(corner_loops[1:], start=1):
-            if not _inside_loop(hole[0], corner_loops[0]):
+            probe = next((p for p in hole if tuple(p) not in _point_contacts), hole[0]) if _point_contacts else hole[0]
+            if not _inside_loop(probe, corner_loops[0]):
                 raise ValueError(f"holes[{owner - 1}] must lie strictly inside outer_outline")
-            point = (float(hole[0, 0]), float(hole[0, 1]))
+            point = tuple(probe)
             for other_owner in loop_index.query((*point, *point)):
                 if other_owner in (0, owner):
                     continue
-                if _inside_loop(hole[0], corner_loops[other_owner]):
+                if _inside_loop(probe, corner_loops[other_owner]):
                     raise ValueError("holes must not overlap or contain another hole")
         lower = np.min(self.loops[0], axis=0)
         upper = np.max(self.loops[0], axis=0)

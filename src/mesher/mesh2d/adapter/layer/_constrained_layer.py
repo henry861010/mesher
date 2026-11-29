@@ -21,7 +21,7 @@ def plan_constrained_layer(data, *, specified_target=False):
     """Keep the front contacts needed by both preview and fixed-interface builds."""
     tol = data["tol"]
     front = data["front"]
-    specified = data.get("outline_anchors", ())
+    specified = [*data.get("outline_anchors", ()), *data.get("join_anchors", ())]
     anchors = []
     # Hard orthogonal faces admit the normal projection of a dense endpoint.
     # Use the shared run detection, contact validation and fixed-target replay.
@@ -208,13 +208,14 @@ def _build_region(plan, data, selected):
     caps = [cap for bridge in bridges for cap in bridge.caps]
     # Lip stations participate in the same snap but do not become construction guides.
     lip_edges = [(a, b) for bridge in bridges for lip in bridge.lips for a, b in zip(lip[:-1], lip[1:])]
-    additions = [*seams, *caps, *lip_edges]
+    row_guides = data.get("join_row_guides", ())
+    additions = [*row_guides, *seams, *caps, *lip_edges]
     physical_index = data["pattern_records"].index
     points = np.vstack((outer, hole, *additions))
 
     def construct(physical):
         physical_count = len(physical)
-        guides = physical_count + len(seams)
+        guides = physical_count + len(row_guides) + len(seams)
         construction_count = guides + len(caps)
         patterns = [*physical, *additions]
         boundary, (interior,), patterns = canonical_geometry(outer, [hole], patterns, data["tolerance"])

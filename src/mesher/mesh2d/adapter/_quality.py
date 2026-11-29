@@ -6,14 +6,20 @@ import numpy as np
 
 
 SHAPE_EPS = 64 * np.finfo(float).eps
+MAX_JOIN_ASPECT = 10.
 
 
-def quad_shape(cells, *, min_edge=None, span=None):
+def exceeds_join_aspect(aspect):
+    return aspect > MAX_JOIN_ASPECT * (1 + SHAPE_EPS)
+
+
+def quad_shape(cells, *, min_edge=None, span=None, with_edge_length=False):
     """Return each quad's edge aspect ratio and least signed scaled Jacobian.
 
     For a proposed move, mark unresolved edges and turns with an invalid
     Jacobian. Unit builders validate turns at the patch span, layers at the
-    individual cell span.
+    individual cell span. With edge lengths requested, also return the shortest
+    physical edge of each quad as the third array.
     """
     edges = np.roll(cells, -1, axis=1) - cells
     scale = np.ptp(cells, axis=1).max(axis=1) if span is None else np.full(len(cells), span)
@@ -28,7 +34,17 @@ def quad_shape(cells, *, min_edge=None, span=None):
         if min_edge is not None:
             valid = (shortest > min_edge / scale) & (turns.min(axis=1) > SHAPE_EPS)
             jacobian[~valid] = -np.inf
+    if with_edge_length:
+        return aspect, jacobian, shortest * scale
     return aspect, jacobian
+
+
+def quality_summary(aspect, jacobian, shortest):
+    """Describe a set of distinct elements in physical coordinates."""
+    return dict(element_count=len(aspect),
+                min_edge_length=float(shortest.min()) if len(aspect) else None,
+                max_aspect_ratio=float(aspect.max()) if len(aspect) else None,
+                min_scaled_jacobian=float(jacobian.min()) if len(aspect) else None)
 
 
 def improves_ring(aspect, jacobian, trial_aspect, trial_jacobian):

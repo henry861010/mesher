@@ -72,7 +72,7 @@ def fixed_corner_layouts(data, chords, registry, corners):
         if corner.outgoing_index > following.incoming_index:
             raise QuadLayerError("neighboring corner reservations overlap",
                                  code="unmeshable_section_layout", stage="section_partition",
-                                 source_edge=edge)
+                                 source_edge=edge, reason="corner_reservations_meet")
         contacts.append(sorted(
             [(corner.outgoing_index, corner.right, None),
              (following.incoming_index, following.left, None)]

@@ -16,12 +16,15 @@ from ..generators._canonical import canonical_geometry
 from ..model import Mesh2D
 from ._contact import FrontChain
 from ._local_layers import LocalLayers
+from ._lookahead import reserve_ordinary_fronts, sample_with_reservations
 from ..editor import EditorMesh2D
 from ._full_sources import plan_layer_sources
 from .layer._planning.front import validate_min_expand_ratio
 from ._full_geometry import (_edges, _interface_ids, complement_domains, discover_boundaries,
                              section_outline_points, validate_fronts)
 from ._quality import quad_shape
+from ._join_movement import JoinMovement, fixed_ids
+from ._join_transaction import build_joined_layer
 from .layer import QuadLayerError
 from .layer._errors import layer_error
 from .layer._geometry import BoxIndex, area, cross
@@ -31,7 +34,7 @@ from .layer._mesher import _generate_layer_adaptive_mesh, _prepare_plan, _world_
 from .layer._limits import check_element_limit
 from .layer._pattern_index import PatternIndex, record_work
 from .layer._patterns import AxisPattern
-from .layer._validation import _check_edge_geometry, _check_overlaps, _check_patterns
+from .layer._validation import _check_attachment_fans, _check_edge_geometry, _check_overlaps, _check_patterns
 
 
 @dataclass(frozen=True)
@@ -44,6 +47,7 @@ class FullAdaptiveMeshResult:
     contains all remaining chains and their closure flags. The
     boundary order follows the original ``EditorMesh2D.outlines``.
     Diagnostics record that order's containment tree and each construction call.
+    A point-contact group's closed active front visits its shared node twice.
     Layer and boundary indices are zero based.
     """
 
@@ -149,9 +153,16 @@ def _assemble(working, final_outlines, regions):
     return Mesh2D(np.vstack(nodes), np.vstack(elements)), outer_ids
 
 
-def _validate_complete(mesh, source_nodes, source_elements, outer, outer_ids, *, patterns=(), tolerance=None):
+def _validate_complete(mesh, source_nodes, source_elements, outer, outer_ids, *, patterns=(), tolerance=None,
+                       moved_nodes=None):
     """Validate the assembled topology and geometry before the sole caller commit."""
-    if (not np.array_equal(mesh.nodes[:len(source_nodes)], source_nodes)
+    expected = source_nodes
+    if moved_nodes:
+        expected = source_nodes.copy()
+        for node, xy in moved_nodes.items():
+            if node < len(expected):
+                expected[node, :2] = xy
+    if (not np.array_equal(mesh.nodes[:len(source_nodes)], expected)
             or not np.array_equal(mesh.elements[:len(source_elements)], source_elements)):
         raise ValueError("full meshing changed original nodes or elements")
     referenced_new = np.unique(mesh.elements[mesh.elements >= len(source_nodes)])
@@ -222,10 +233,16 @@ def _build_prepared_layer(working, outline, source, size, **options):
     previous_count = repair["repair_added_elements"]
     check_element_limit(previous_count + 1, 1_000_000, stage="layer_construction",
                         count_kind="lower_bound")
+    def build(points):
+        plan = source if points is reserved else dict(source, join_anchors=points)
+        return _generate_layer_adaptive_mesh(working, outline, size, _prepared_source=plan,
+                                             max_added_elements=1_000_000 - previous_count, **options)
+
+    reserved = source.get("join_anchors", ())
     try:
-        result = _generate_layer_adaptive_mesh(
-            working, outline, size, _prepared_source=source,
-            max_added_elements=1_000_000 - previous_count, **options)
+        result, _, rejected = sample_with_reservations(build, reserved)
+        if rejected:
+            result.diagnostics["join_rejected_points"] = list(map(list, rejected))
     except QuadLayerError as error:
         if error.code == "element_limit_exceeded" and "required_elements" in error.context:
             error.context["limit"] = 1_000_000
@@ -271,6 +288,7 @@ def generate_full_adaptive_mesh(
     small_element_group_count: int = 0,
     dense_mapping_angle: float = 30.0,
     dense_min_gap_ratio: float = DEFAULT_DENSE_MIN_GAP_RATIO,
+    fixed_node_ids=None,
 ) -> FullAdaptiveMeshResult:
     """Fill an orthogonal domain around existing focus meshes with Quad4s.
 
@@ -278,14 +296,16 @@ def generate_full_adaptive_mesh(
     size, in the supplied order (equal and decreasing sizes are allowed). The
     final size also controls adjusted rectilinear completion of every remaining
     void. After gap repairs, all final footprints are planned, including clipped
-    wall contacts. The adjusted grids supply the exact shared boundary nodes
-    before any final transition is built. Free wall segments can be subdivided
+    wall contacts. The adjusted grids supply the fixed interfaces for ordinary
+    final transitions. At a point contact the incident sectors supply their
+    boundary samples to the remaining fill. Free wall segments can be subdivided
     to satisfy Quad4 parity. Nested focus islands are supported.
 
     Sources must have convex CCW Quad4s, Z=0, and even boundary segment counts.
     Source boundaries follow the single-layer near-axis contract. The global
     outer outline is a simple axis-aligned XY loop, with optional closure.
-    Colliding fronts join across the gap at the preceding size, then retry the
+    Fronts touching only at a corner share one node with zero repair area.
+    Other colliding fronts join across the gap at the preceding size, then retry the
     current size as one front. At first contact on layer zero, the smaller
     of the requested size and the two median lip pitches supplies the repair
     size. Wall contact clips only the affected growth. Invalid input
@@ -297,7 +317,11 @@ def generate_full_adaptive_mesh(
     ``tolerance`` is a GeometryTolerance policy or positive absolute distance,
     defaulting to 1e-3. All generated fronts and global constraints share one
     canonical support identity within this distance. Ambiguous merges and
-    collapsed required edges fail; existing source coordinates stay exact.
+    collapsed required edges fail. A free straight source subdivision may slide
+    for a join by a cumulative distance of at most 10% of its shorter adjacent
+    interval at first evaluation. Supply original mesh indices in
+    ``fixed_node_ids`` to anchor additional nodes. Junctions and physical
+    corners are anchored automatically. Source IDs and connectivity are stable.
 
     ``max_transition_count``, ``min_size_ratio`` and ``max_size_ratio`` have the
     single-layer LINE defaults of 20, None and None. In intermediate layers
@@ -342,7 +366,8 @@ def generate_full_adaptive_mesh(
     if not isinstance(mesh, Mesh2D):
         raise QuadLayerError("mesh must be a Mesh2D", stage="input_validation")
     working = _call(lambda: Mesh2D(mesh.nodes, mesh.elements), stage="input_validation")
-    source_nodes, source_elements = working.nodes, working.elements
+    locked = _call(lambda: fixed_ids(fixed_node_ids, mesh.node_count), stage="input_validation")
+    source_nodes, source_elements = mesh.nodes, working.elements
     topology = _call(lambda: discover_boundaries(
         working, outer_outline, tolerance=policy),
         stage="input_validation")
@@ -351,10 +376,24 @@ def generate_full_adaptive_mesh(
 
     events, active = [], []
 
-    def finish(completed, outer_ids, front_chains, global_diagnostics):
+    def validate(completed, outer_ids, contact_events):
+        point_nodes = {e["node_id"] for e in contact_events if e["kind"] == "point_contact"}
+        if point_nodes:
+            _call(lambda: _check_attachment_fans(completed.elements, completed.elements[:0], point_nodes, set()),
+                  stage="full_mesh_validation")
         _call(lambda: _validate_complete(completed, source_nodes, source_elements, topology.outer_outline, outer_ids,
-                                         patterns=patterns, tolerance=policy),
+                                         patterns=patterns, tolerance=policy, moved_nodes=movement.positions),
               stage="full_mesh_validation")
+
+    def validate_local(local):
+        final_loops = _call(lambda: EditorMesh2D.outlines(local.mesh), stage="full_mesh_validation")
+        if len(final_loops) != 1:
+            raise QuadLayerError("the completed mesh has unmatched interfaces", code="invalid_full_mesh",
+                                 stage="full_mesh_validation")
+        validate(local.mesh, final_loops[0], local.events)
+        return final_loops[0]
+
+    def finish(completed, outer_ids, front_chains, global_diagnostics):
         _include_repair_quality(completed, layer_diagnostics)
         diagnostics = {
             "geometry_tolerance": policy.absolute, "element_sizes": sizes,
@@ -369,6 +408,8 @@ def generate_full_adaptive_mesh(
                            for i, (parent, sign) in enumerate(zip(topology.parents, topology.signs))],
             "layers": layer_diagnostics, "global_regions": global_diagnostics,
             "contact_events": events, "active_fronts": active,
+            "join_planning": join_stats,
+            "join_node_travel": dict(movement.spent),
             "added_nodes": completed.node_count - mesh.node_count,
             "added_elements": completed.element_count - mesh.element_count,
             "elapsed_seconds": perf_counter() - started}
@@ -378,6 +419,8 @@ def generate_full_adaptive_mesh(
         return FullAdaptiveMeshResult(mesh, outer_ids, layer_outlines, diagnostics, policy, front_chains)
 
     pattern_index = PatternIndex(patterns)
+    movement = JoinMovement(locked, topology.outer_outline, pattern_index, policy)
+    join_stats = dict(candidate_pairs=0, candidate_layouts=0, patch_trials=0, recomputed_fronts=0)
     record_work("physical_versions")
     front_chains = []
     local = None
@@ -392,13 +435,17 @@ def generate_full_adaptive_mesh(
                                small_element_size=small_element_size, small_element_group_count=small_element_group_count,
                                dense_mapping_angle=dense_mapping_angle, dense_min_gap_ratio=dense_min_gap_ratio)
                 local = LocalLayers(sources.mesh, sources.outlines, topology.outer_outline, pattern_index,
-                                    options, _build_prepared_layer, _build_global_grid)
+                                    options, _build_prepared_layer, _build_global_grid,
+                                    movement=movement, join_stats=join_stats)
                 local.initial_repairs = sources.repairs
         if local is not None:
             final = layer_index == len(sizes) - 1
             previous = sizes[layer_index - 1] if layer_index else None
-            chains, details = _call(lambda: local.layer(size, previous, layer_index, final),
-                                    stage="local_layers", layer_index=layer_index)
+            next_size = sizes[layer_index + 1] if not final else None
+            chains, details, outer_ids = _call(
+                lambda: build_joined_layer(local, size, previous, layer_index, final,
+                                           next_size=next_size, validate_final=validate_local),
+                stage="local_layers", layer_index=layer_index)
             front_chains.append(chains)
             layer_outlines.append([c[0].nodes if len(c) == 1 and c[0].closed else [] for c in chains])
             layer_diagnostics.append(details)
@@ -406,14 +453,11 @@ def generate_full_adaptive_mesh(
                 continue
             events.extend(local.events)
             active.extend(local.active)
-            final_loops = EditorMesh2D.outlines(local.mesh)
-            if len(final_loops) != 1:
-                raise QuadLayerError("the completed mesh has unmatched interfaces", code="invalid_full_mesh",
-                                     stage="full_mesh_validation")
-            return finish(local.mesh, final_loops[0], front_chains, local.regions)
+            return finish(local.mesh, outer_ids, front_chains, local.regions)
         working, outlines = sources.mesh, sources.outlines
         if layer_index == len(sizes) - 1:
             break
+        reserve_ordinary_fronts(sources.prepared, topology, sizes[layer_index+1], pattern_index, ratio, floor)
         current, diagnostics = [], []
         for boundary_index, outline in enumerate(outlines):
             result = _call(
@@ -512,6 +556,7 @@ def generate_full_adaptive_mesh(
     layer_diagnostics.append(diagnostics)
     completed, outer_ids = _call(lambda: _assemble(working, current, regions), stage="global_assembly")
     front_chains.append([[FrontChain(o, True)] for o in current])
+    validate(completed, outer_ids, events)
     return finish(completed, outer_ids, front_chains, global_diagnostics)
 
 

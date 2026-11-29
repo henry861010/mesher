@@ -65,10 +65,10 @@ def _normalized_mesh(mesh, data):
     return Mesh2D(np.column_stack((data["xy"], np.zeros(len(mesh.nodes)))), mesh.elements)
 
 
-def _repair_proposals(mesh, outline, size, patterns, ratio, policy, floor, free_space, owner):
+def _repair_proposals(mesh, outline, size, patterns, ratio, policy, floor, free_space, owner, *, geometric_order=False):
     """Find possible repair footprints on the common, unstaged full-layer geometry."""
     from ._repair.slots import repair_proposals
-    data = _prepare(mesh, outline, size, patterns, ratio, policy)
+    data = _prepare(mesh, outline, size, patterns, ratio, policy, _geometric_order=geometric_order)
     if area(data["source"]) >= 0:
         return [], []
     data.update(min_expand_ratio=floor, growth_space=free_space, source_owner=owner)
@@ -80,7 +80,7 @@ def _prepare_layer_source(mesh, outline_i, element_size, pattern_lines, expand_r
                           *, min_expand_ratio=None, expand_size=None, repair_slots=True,
                           max_added_elements=None, repair_max_element_size=None, outline_o=None,
                           free_space=None, source_owner=None, defer_blocked=False, reserved_repairs=(),
-                          orthogonal_repairs_only=False, repair_features=None):
+                          orthogonal_repairs_only=False, repair_features=None, joined_oblique=False, geometric_order=False):
     """Validate and repair the source before choosing or clipping its outer front."""
     min_expand_ratio = validate_min_expand_ratio(min_expand_ratio)
     try:
@@ -106,7 +106,7 @@ def _prepare_layer_source(mesh, outline_i, element_size, pattern_lines, expand_r
                   stage="input_validation", parameter="repair_max_element_size")
     try:
         data = _prepare(mesh, outline_i, element_size, pattern_lines, expand_ratio, tolerance,
-                        expand_size=expand_size)
+                        expand_size=expand_size, _joined_oblique=joined_oblique, _geometric_order=geometric_order)
     except QuadLayerError as error:
         error.context.setdefault("stage", "input_validation")
         raise
@@ -247,6 +247,10 @@ def _prepare_plan(mesh, outline_i, element_size, pattern_lines, expand_ratio, to
         for key in ("expansion", "snapped", "supports", "narrow_bands", "edge_guide_offsets",
                     "front", "inner", "outer"):
             data[key] = prior[key].copy()
+        if prior.get("join_anchors"):
+            data["join_anchors"] = (np.asarray(prior["join_anchors"]) - data["origin"]) / data["scale"]
+        if prior.get("join_row_guides"):
+            data["join_row_guides"] = prior["join_row_guides"]
         target = None if outline_o is None else _normalize_outline_o(outline_o, data)
         prepared_source = None
     repair_diagnostics = data["_repair_diagnostics"]
@@ -266,6 +270,8 @@ def _prepare_plan(mesh, outline_i, element_size, pattern_lines, expand_ratio, to
                                      * data["scale"])
         _expansion_distances(data)
     def partition():
+        if data.get("join_row_guides"):
+            return plan_constrained_layer(data)
         repaired_source = bool(repair_diagnostics["repair_added_elements"])
         if data["min_expand_ratio"]:
             manual_target = target is not None and _dense_seam_targets is None
@@ -300,10 +306,12 @@ def _prepare_plan(mesh, outline_i, element_size, pattern_lines, expand_ratio, to
     try:
         result = partition()
     except QuadLayerError as error:
+        reason = error.context.get("reason")
         if (_prepared_source is not None and area(data["source"]) > 0
-                and error.context.get("reason") == "corner_reservations_meet"):
-            # The fixed inner target still bounds a valid annulus when opposite
-            # corner templates reserve the same portion of the inward source.
+                and (reason == "corner_reservations_meet"
+                     or (reason == "fixed_corner_interfaces_unavailable" and _prepared_source.get("merged_front")))):
+            # Short sides of an inward front can outgrow the corner templates.
+            # Use the same frozen loops to mesh the remaining annulus directly.
             result = plan_constrained_layer(data)
         else:
             error.context.setdefault("stage", "section_partition")
@@ -318,6 +326,8 @@ def _prepare_plan(mesh, outline_i, element_size, pattern_lines, expand_ratio, to
                                       "normalized_length": data["numeric_tol"],
                                       "world_length": data["numeric_tol"] * data["scale"],
                                       "normalization_scale": data["scale"]}})
+    if "join_anchors" in data:
+        result.diagnostics["join_reserved_points"] = list(map(list, _prepared_source["join_anchors"]))
     return data, result
 
 
@@ -667,6 +677,10 @@ def _generate_layer_adaptive_mesh(mesh: Mesh2D, outline_i, element_size: float, 
         error.context.setdefault("stage", "section_assembly")
         raise
     check_element_limit(len(all_quads), max_added_elements, stage="precommit")
+    if _prepared_source is not None and _prepared_source.get("join_anchors"):
+        from .._lookahead import validate_reserved_samples
+        validate_reserved_samples(_prepared_source["join_anchors"], world_nodes[:, :2], quads,
+                                  [i for chain in result_outline for i in chain[:-1]], data["tolerance"])
     elements = np.vstack((mesh.elements, all_quads))
     diagnostics = {**plan.diagnostics, **registry_diagnostics,
                    "added_nodes": len(nodes) - len(mesh.nodes), "added_elements": len(all_quads),

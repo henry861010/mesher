@@ -69,6 +69,11 @@ class Sweep:
                         normal - self.side.start[1-axis])
 
 
+def sweep_roundoff(bounds, size):
+    """Per-axis rounding of independently restored targets on each local sweep."""
+    return 4 * np.spacing(np.maximum(np.maximum(np.abs(bounds[:, :2]), np.abs(bounds[:, 2:])), size))
+
+
 def logical_loop(points):
     """Keep changes of direction, retaining the original winding."""
     points = np.asarray(points)
@@ -253,8 +258,9 @@ def _assign_sweeps(sweeps, mid, labels):
 
 
 class RegionGrowth:
-    def __init__(self, domain, boundaries, owners, patterns, ratio, floor, policy, dense_size=None, dense_count=0):
-        self.space = GrowthSpace(domain, policy)
+    def __init__(self, domain, boundaries, owners, patterns, ratio, floor, policy, dense_size=None, dense_count=0,
+                 *, point_contacts=frozenset()):
+        self.space = GrowthSpace(domain, policy, point_contacts=point_contacts)
         self.domain = self.space.region
         self.sides = [s for loop, owner in zip(boundaries, owners) for s in _sides(logical_loop(loop), owner)]
         self.initial_sides = tuple(self.sides)

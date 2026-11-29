@@ -185,7 +185,7 @@ def _pattern_contact_origin(mesh, data, *, fixed_frame):
     return None if np.array_equal(origin, data["origin"]) else origin
 
 
-def _source_chains(flat, xy, tol):
+def _source_chains(flat, xy, tol, *, geometric_order=False):
     """Group a caller-oriented frozen boundary into cyclic cardinal runs."""
     context = dict(stage="input_validation", parameter="outline_i")
     vectors = xy[np.roll(flat, -1)] - xy[flat]
@@ -198,7 +198,11 @@ def _source_chains(flat, xy, tol):
     corners = np.flatnonzero(np.any(directions != np.roll(directions, 1, axis=0), axis=1))
     if len(corners) < 4:
         _fail("outline_i needs at least four logical edges", **context)
-    first = np.lexsort((flat[(corners + 1) % len(flat)], flat[corners]))[0]
+    if geometric_order:
+        points = xy[flat[corners]]
+        first = np.lexsort((points[:, 1], points[:, 0]))[0]
+    else:
+        first = np.lexsort((flat[(corners + 1) % len(flat)], flat[corners]))[0]
     corners = np.roll(corners, -first)
     return [flat[np.arange(start, (end if end > start else end + len(flat)) + 1)
                  % len(flat)].copy()
@@ -206,7 +210,7 @@ def _source_chains(flat, xy, tol):
 
 
 def _prepare(mesh, outline_i, element_size, pattern_lines, expand_ratio, tolerance,
-             *, expand_size=None, _semantic_directions=None, _frame=None):
+             *, expand_size=None, _semantic_directions=None, _frame=None, _joined_oblique=False, _geometric_order=False):
     if not isinstance(mesh, Mesh2D):
         _fail("mesh must be a Mesh2D")
     try:
@@ -244,8 +248,15 @@ def _prepare(mesh, outline_i, element_size, pattern_lines, expand_ratio, toleran
         _fail("mesh contains out-of-range node IDs")
     if len(mesh.elements) and np.any(np.diff(np.sort(mesh.elements, axis=1), axis=1) == 0):
         _fail("input elements must be Quad4 with four distinct node IDs", "quad_only_input")
+    input_directions = _semantic_directions
     if _semantic_directions is None:
         flat = _input_loop(outline_i, len(mesh.nodes))
+        if _geometric_order:
+            # Original node IDs depend on seed order. A combined source must
+            # choose the same normalization frame for equivalent geometry.
+            points = mesh.nodes[flat, :2]
+            first = int(np.lexsort((points[:, 1], points[:, 0]))[0])
+            flat = np.roll(flat, -first)
         ids = None
     else:
         # Staged repairs carry directions for possibly oblique segments. They
@@ -293,10 +304,18 @@ def _prepare(mesh, outline_i, element_size, pattern_lines, expand_ratio, toleran
         raise UnmeshableDirectQuadLayout("expand_size is below geometric resolution",
                                         stage="input_validation", parameter="expand_size")
     if ids is None:
-        ids = _source_chains(flat, xy, tol)
+        ids = _source_chains(flat, xy, tol, geometric_order=_geometric_order)
         flat = np.concatenate([chain[:-1] for chain in ids])
     source = xy[flat]
     chains = [xy[chain].copy() for chain in ids]
+    if _joined_oblique:
+        # Only accepted, angle-limited region joins enter here. Their real
+        # coordinates form the inner weld; the next front has cardinal sides.
+        vectors = np.asarray([chain[-1] - chain[0] for chain in chains])
+        dominant = np.argmax(np.abs(vectors), axis=1)
+        _semantic_directions = np.zeros_like(vectors)
+        rows = np.arange(len(chains))
+        _semantic_directions[rows, dominant] = np.sign(vectors[rows, dominant])
     if _semantic_directions is not None:
         semantic = np.asarray(_semantic_directions, dtype=float)
         if (semantic.shape != (len(chains), 2)
@@ -369,7 +388,8 @@ def _prepare(mesh, outline_i, element_size, pattern_lines, expand_ratio, toleran
         return data
     frame = dict(origin=contact_origin, scale=scale, tol=tol, numeric_tol=numeric_tol)
     return _prepare(mesh, outline_i, element_size, index, expand_ratio, policy,
-                    expand_size=expand_size, _semantic_directions=_semantic_directions, _frame=frame)
+                    expand_size=expand_size, _semantic_directions=input_directions, _frame=frame,
+                    _joined_oblique=_joined_oblique, _geometric_order=_geometric_order)
 
 
 def _validate_old_patterns(mesh, data):

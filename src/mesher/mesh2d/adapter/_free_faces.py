@@ -10,7 +10,7 @@ from ..editor import EditorMesh2D
 from ..generators._canonical import canonical_geometry
 from ..model import Mesh2D
 from ._contact import logical_loop
-from .layer._geometry import area, point_location
+from .layer._geometry import BoxIndex, area, point_location
 from .layer._types import QuadLayerError
 
 
@@ -44,14 +44,32 @@ class Face:
         return [self.outer, *self.holes]
 
 
-def cycles(edges):
-    """Trace oriented edges. A single-point weld cannot represent a free front."""
+def cycles(edges, point_turns=None):
+    """Trace each material sector separately at a registered point contact."""
     following = {}
+    branched = set()
     for a, b in edges:
         if a in following:
-            raise QuadLayerError("free fronts meet at a nonmanifold point",
-                                 code="topology_change", point=a)
+            if not point_turns or a not in point_turns:
+                raise QuadLayerError("free fronts meet at a nonmanifold point",
+                                     code="topology_change", point=a)
+            branched.add(a)
         following[a] = b
+    if branched:
+        remaining = set(edges)
+        while remaining:
+            first = edge = next(iter(remaining))
+            loop = []
+            while edge in remaining:
+                remaining.remove(edge)
+                a, b = edge
+                loop.append(a)
+                c = point_turns[b][a] if b in branched else following[b]
+                edge = b, c
+            if edge != first:
+                raise QuadLayerError("open point-contact sector", code="topology_change", point=edge[0])
+            yield loop
+        return
     while following:
         start = next(iter(following))
         p, loop = start, []
@@ -81,10 +99,15 @@ def group_loops(loops):
     return faces
 
 
-def free_faces(mesh, outer, labels, patterns, policy, oblique=()):
-    """Cancel only material edges coincident with the physical perimeter."""
-    outlines = EditorMesh2D.outlines(mesh)
+def free_faces(mesh, outer, labels, patterns, policy, oblique=(), point_contacts=(), *, outlines=None):
+    if outlines is None:
+        outlines = EditorMesh2D.outlines(mesh)
     loops = [mesh.nodes[o, :2] for o in outlines]
+    return faces_from_outlines(outlines, loops, outer, labels, patterns, policy, oblique, point_contacts)
+
+
+def faces_from_outlines(outlines, loops, outer, labels, patterns, policy, oblique, point_contacts):
+    """Cancel only material edges coincident with the physical perimeter."""
     regular = [i for i, ids in enumerate(outlines) if not oblique or frozenset(ids) not in oblique]
     wall, canonical, _ = canonical_geometry(outer, [loops[i] for i in regular],
                                             patterns, policy, fixed_constraints=True)
@@ -93,7 +116,7 @@ def free_faces(mesh, outer, labels, patterns, policy, oblique=()):
     if area(wall - wall[0]) < 0:
         wall = wall[::-1]
     unknown = object()
-    nodes, edges = {}, {}
+    nodes, edges, turns = {}, {}, defaultdict(dict)
     for ids, xy in zip(outlines, loops):
         for i, p in zip(ids, xy):
             if nodes.setdefault(tuple(p), int(i)) != i:
@@ -101,6 +124,10 @@ def free_faces(mesh, outer, labels, patterns, policy, oblique=()):
                                      code="topology_change", point=p.tolist())
         for (a, b), (i, j) in zip(pairs(list(map(tuple, xy))), pairs(list(map(int, ids)))):
             edges[a, b] = labels.get(key(i, j), unknown)
+        if point_contacts:
+            for index, p in enumerate(map(tuple, xy)):
+                if p in point_contacts:
+                    turns[p][tuple(xy[index-1])] = tuple(xy[(index+1) % len(xy)])
     points = np.array(list(nodes))
     for a, b in pairs(list(map(tuple, wall))):
         axis = int(a[0] == b[0])
@@ -117,7 +144,7 @@ def free_faces(mesh, outer, labels, patterns, policy, oblique=()):
         if owner is unknown:
             raise QuadLayerError("an exposed material edge lost its owner", code="invalid_section_boundary", edge=edge)
     return group_loops([Loop(np.asarray(loop), [nodes.get(p) for p in loop], [edges[e] for e in pairs(loop)])
-                        for loop in cycles(edges)])
+                        for loop in cycles(edges, turns)])
 
 
 def grid_faces(axes, mask):
@@ -186,19 +213,57 @@ def _edge_stations(a, b, anchors):
     return [a, *(mid if a[axis] < b[axis] else mid[::-1])]
 
 
-def attach(mesh, patch_mesh, anchors, *, elements=None):
-    """Weld explicitly named patch vertices, retaining every preceding ID."""
+@dataclass
+class PatchAttachment:
+    """Local mapping and appends, before allocating the combined mesh."""
+    source: Mesh2D
+    mapping: np.ndarray
+    new_nodes: np.ndarray
+    new_cells: np.ndarray
+
+    def xy(self, ids):
+        ids = np.asarray(ids, dtype=np.int64)
+        original = ids < self.source.node_count
+        result = np.empty((*ids.shape, 2), dtype=float)
+        result[original] = self.source.nodes[ids[original], :2]
+        result[~original] = self.new_nodes[ids[~original] - self.source.node_count, :2]
+        return result
+
+    def commit(self):
+        return Mesh2D(np.vstack((self.source.nodes, self.new_nodes)),
+                      np.vstack((self.source.elements, self.new_cells)))
+
+
+def plan_attachment(mesh, patch_mesh, anchors, *, elements=None, rounding_scale=None):
     cells = patch_mesh.elements if elements is None else elements
     used = np.unique(cells)
     mapping = np.full(patch_mesh.node_count, -1, dtype=np.int64)
     added = []
+    # A privately constructed adjacent face may restore coordinates from a
+    # different local origin. Match only explicit anchors within roundoff.
+    near = {}
+    if rounding_scale is not None and anchors:
+        points = np.asarray(list(anchors))
+        index = BoxIndex(points, points)
+        for i in used:
+            p = patch_mesh.nodes[i, :2]
+            if tuple(p) not in anchors:
+                padding = 4 * np.spacing(np.maximum(abs(p), rounding_scale))
+                candidates = index.query(p-padding, p+padding)
+                if len(candidates) == 1:
+                    near[i] = anchors[tuple(points[candidates[0]])]
     for i in used:
         p = patch_mesh.nodes[i]
-        old = anchors.get(tuple(p[:2]))
+        old = anchors.get(tuple(p[:2]), near.get(i))
         if old is None:
             mapping[i] = mesh.node_count + len(added)
             added.append(p)
         else:
             mapping[i] = old
-    nodes = np.vstack((mesh.nodes, np.asarray(added).reshape(-1, 3)))
-    return Mesh2D(nodes, np.vstack((mesh.elements, mapping[cells]))), mapping
+    return PatchAttachment(mesh, mapping, np.asarray(added).reshape(-1, 3), mapping[cells])
+
+
+def attach(mesh, patch_mesh, anchors, *, elements=None, rounding_scale=None):
+    """Weld explicitly named patch vertices, retaining every preceding ID."""
+    patch = plan_attachment(mesh, patch_mesh, anchors, elements=elements, rounding_scale=rounding_scale)
+    return patch.commit(), patch.mapping

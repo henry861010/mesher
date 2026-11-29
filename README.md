@@ -364,12 +364,17 @@ first_boundary_last_layer = result.layer_outlines[-1][0]  # Complete node-ID loo
 Sizes must be a nonempty sequence of finite positive numbers; repeated and
 decreasing values retain their input order. On the last layer, the adapter
 first completes any gap repairs and plans the transition footprints, clipping
-them at physical walls. It meshes every remaining region **before** building
-the final transitions. Each transition shares the exact nodes and edges of
-the adjusted grid. Its free wall segments can gain nodes to satisfy Quad4
+them at physical walls. The global grid supplies the fixed interfaces for
+ordinary final transitions. At a shared corner the incident sectors provide
+their boundary samples to the remaining fill. Both sides of each interface
+share the same nodes and edges. Free wall segments can gain nodes to satisfy Quad4
 parity. A footprint that fills an entire void needs no surrounding grid.
-Original coordinates, node IDs,
-and elements remain unchanged; only matching interface nodes are shared.
+Original node IDs and element connectivity are preserved. A free subdivision
+on a straight boundary can slide along that boundary to align a join. Its total
+travel across the call is limited to 10% of its shorter adjacent interval at
+first evaluation. Corners, guide endpoints, material junctions and committed
+welds are anchored. Pass original node indices in `fixed_node_ids` to anchor
+additional subdivisions.
 All calls are staged on a private mesh, with one final commit. Any failure
 leaves the caller's arrays unchanged.
 
@@ -387,8 +392,13 @@ axis aligned. Patterns also retain the single-layer restrictions below.
 When two planned fronts collide, the adapter fills their intervening gap with
 Quad4s at the preceding layer size. A first-layer collision uses the smaller
 of the requested size and the two median edge lengths on the facing runs.
-Both sampled boundaries stay fixed. Compatible narrow channels use a single
-row. Unequal edge counts use a local transition. After each join the adapter
+One layer of lookahead reserves the endpoints of a visible overlap before
+sampling. The adapter tries an aligned rectangle, alignment by sliding free
+nodes, a cap angled at most 30° from the gap normal, then extension to a
+geometric corner. A feasible angled cap takes priority when it removes a narrow
+strip that a rectangle would carry into the next layer. New join cells and
+cells whose aspect ratio worsens after sliding must have a longest-to-shortest
+edge ratio of at most 10. Unequal edge counts use a local transition. After each join the adapter
 rechecks the geometry and advances the merged front at the originally requested
 size. For sizes `[25, 125, 150]`, a collision at 125 produces a size-25 repair,
 then a size-125 layer, then a size-150 layer. Independent regions keep their
@@ -400,17 +410,27 @@ uses a constrained patch over its swept area. Each subsequent layer makes this
 decision again. Physical guides are retained, with visibility through free
 space controlling their influence on growth. These rules apply for all
 `min_expand_ratio` values. An infeasible fixed interface raises `QuadLayerError`.
-One absolute `tolerance` (default `0.001`) applies throughout. Source coordinates
-and IDs stay fixed. Each underlying construction has a one-million-element limit.
+One absolute `tolerance` (default `0.001`) applies throughout. Each underlying
+construction has a one-million-element limit.
 
 `result.front_chains[layer][boundary]` lists the remaining ordered chains of
 each original boundary. `layer_outlines` contains a node loop when that owner
 has one closed chain, and an empty entry otherwise.
 `diagnostics["active_fronts"][layer]` lists the actual growth fronts and their
 original `boundary_indices`. A closed merged front includes its full `nodes`
-loop. `diagnostics["contact_events"]` records each `region_merge` with its layer,
-two contributing groups, repair size, footprint, added element range and shape
-quality. A `constrained_layer` event identifies the layer and affected owners.
+loop. When two new corners touch at just one point, their fronts share its
+node ID and the group loop visits it twice. This `point_contact` adds zero
+repair cells. The next layer or the final fill covers the remaining sectors.
+`diagnostics["join_planning"]` counts candidate pairs, layouts, patch trials
+and recomputed fronts. `diagnostics["join_node_travel"]` reports cumulative
+travel by node ID. Each `region_merge` in `diagnostics["contact_events"]`
+identifies the layer, contributing groups, selected shape, welded cap angles,
+repair size, area, footprint and element range. Its `patch_quality` and
+`adjacent_band_quality` report element count, shortest edge, maximum edge
+aspect ratio and minimum scaled Jacobian for the patch and its neighbours
+across the exposed edges. For a short exposed step, `band_projection` records
+the separation of the cap and corner at the source and at the next interface.
+A `constrained_layer` event identifies the layer and affected owners.
 Ordinary intermediate layers retain their LINE sizing policy. The surrounding
 grid determines the joint interface sampling for the final layer.
 

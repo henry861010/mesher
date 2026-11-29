@@ -6,7 +6,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from mesher.mesh2d.adapter import QuadLayerError
+from mesher.mesh2d.adapter import QuadLayerError, generate_full_adaptive_mesh
 from mesher.mesh2d.editor import EditorMesh2D
 from mesher.mesh25d.controls import ResolvedControls
 from mesher.mesh25d.domain import ModelDomain, SymmetryMode
@@ -200,6 +200,29 @@ class RegionAdapterTests(unittest.TestCase):
             cells = points[inside]
             lengths = np.linalg.norm(np.roll(cells, -1, axis=1) - cells, axis=2)
             np.testing.assert_allclose(lengths, 0.5)
+
+    def test_planar_completion_uses_the_shared_corner_for_diagonal_regions(self):
+        bounds = (-5, -5, 12, 12)
+        plan = _plan([_box((0, 0, 2, 2), .5), _box((4, 4, 6, 6), .5)], size=1, bounds=bounds)
+        completions = []
+
+        def complete(*args, **kwargs):
+            result = generate_full_adaptive_mesh(*args, **kwargs)
+            completions.append(result)
+            return result
+
+        with patch("mesher.mesh25d.region_adapter.generate_full_adaptive_mesh", side_effect=complete):
+            mesh = build_2d_mesh(plan)
+        self.assert_complete(mesh, bounds)
+        result, = completions
+        point, = [event for event in result.diagnostics["contact_events"] if event["kind"] == "point_contact"]
+        node = point["node_id"]
+        # The model's two centre guides drive both seeds to their intersection.
+        np.testing.assert_array_equal(mesh.nodes[node, :2], [(bounds[0] + bounds[2]) / 2,
+                                                             (bounds[1] + bounds[3]) / 2])
+        self.assertEqual((point["patch_area"], point["added_elements"]), (0., 0))
+        front, = result.diagnostics["active_fronts"][0]
+        self.assertEqual(front["nodes"].count(node), 2)
 
     def test_final_failure_keeps_typed_error_and_maps_boundary_to_its_control(self):
         ring = {"region": {"type": "POLYGON", "dim": [

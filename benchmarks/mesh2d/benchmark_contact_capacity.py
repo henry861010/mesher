@@ -3,6 +3,8 @@
 import argparse
 import json
 import resource
+import statistics
+import subprocess
 import sys
 from time import perf_counter
 from unittest.mock import patch
@@ -22,12 +24,14 @@ def peak_mib():
     return peak / (2**20 if sys.platform == "darwin" else 1024)
 
 
-def layout(side, staggered, contact):
+def layout(side, staggered, contact, *, chains=False):
     origins = []
     for row in range(side):
         for col in range(side):
             x, y = 16 * col, 16 * row
-            if row == 0 and col < 2:
+            if chains:
+                x = 6 * col
+            elif row == 0 and col < 2:
                 if contact and col == 1:
                     x = 6
             elif staggered:
@@ -39,8 +43,8 @@ def layout(side, staggered, contact):
     return origins, outer
 
 
-def measure(side, staggered, contact, layers, mode):
-    origins, outer = layout(side, staggered, contact)
+def measure(side, staggered, contact, layers, mode, *, chains=False):
+    origins, outer = layout(side, staggered, contact, chains=chains)
     sizes = [2.0] * layers
     records = []
     advance = RegionGrowth.advance
@@ -64,7 +68,9 @@ def measure(side, staggered, contact, layers, mode):
         owners = tuple(range(len(holes)))
         domain = ComplementDomain(None, outer, owners, holes)
 
-    result = dict(mode=mode, seeds=len(origins), staggered=staggered, contact=contact,
+    arrangement = "chains" if chains else ("single_pair" if contact else "separated")
+    result = dict(mode=mode, seeds=len(origins), staggered=staggered, contact=bool(contact or chains),
+                  arrangement=arrangement,
                   layers=layers, overlay=records, baseline_mib=peak_mib())
     start = perf_counter()
     if mode == "full":
@@ -73,6 +79,7 @@ def measure(side, staggered, contact, layers, mode):
                 output = generate_full_adaptive_mesh(mesh, sizes, outer_outline=outer,
                                                      min_expand_ratio=.5, tolerance=.001)
             result["added"] = output.diagnostics["added_elements"]
+            result["join_planning"] = output.diagnostics.get("join_planning")
             result["events"] = [{k: e[k] for k in ("kind", "layer_index", "boundary_indices", "added_elements")}
                                 for e in output.diagnostics["contact_events"]]
         except QuadLayerError as error:
@@ -90,12 +97,30 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("side", type=int, help="seeds per side of the square layout (at least 2)")
     parser.add_argument("--staggered", action="store_true")
-    parser.add_argument("--contact", action="store_true", help="move the second seed next to the first")
+    layout_args = parser.add_mutually_exclusive_group()
+    layout_args.add_argument("--contact", action="store_true", help="move the second seed next to the first")
+    layout_args.add_argument("--chains", action="store_true", help="arrange each row as a chain of contacts")
+    parser.add_argument("--repeat", type=int, default=1, help="number of isolated processes to measure")
     parser.add_argument("--layers", type=int, default=1)
     parser.add_argument("--mode", choices=("full", "growth"), default="full")
     args = parser.parse_args()
-    if args.layers < 1:
-        parser.error("specify at least one layer")
-    if args.side < 2 or (args.mode == "growth" and not args.contact):
+    if args.layers < 1 or args.repeat < 1:
+        parser.error("layers and repeat must be positive")
+    if args.side < 2 or (args.mode == "growth" and not (args.contact or args.chains)):
         parser.error("use side >= 2 and specify --contact for the isolated growth benchmark")
-    print(json.dumps(measure(args.side, args.staggered, args.contact, args.layers, args.mode)))
+    if args.repeat == 1:
+        result = measure(args.side, args.staggered, args.contact, args.layers, args.mode, chains=args.chains)
+    else:
+        command = [sys.executable, __file__, str(args.side), "--layers", str(args.layers), "--mode", args.mode]
+        for flag in ("staggered", "contact", "chains"):
+            if getattr(args, flag):
+                command.append("--" + flag)
+        runs = [json.loads(subprocess.check_output(command)) for _ in range(args.repeat)]
+        result = dict(runs=args.repeat, seeds=runs[0]["seeds"], arrangement=runs[0]["arrangement"],
+                      seconds_median=statistics.median(r["seconds"] for r in runs),
+                      peak_mib=max(r["peak_mib"] for r in runs),
+                      join_planning=runs[0].get("join_planning"),
+                      errors=[r["error"] for r in runs if "error" in r])
+        if any(r.get("join_planning") != result["join_planning"] for r in runs):
+            result["join_planning_per_run"] = [r.get("join_planning") for r in runs]
+    print(json.dumps(result))

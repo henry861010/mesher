@@ -53,8 +53,8 @@ class VisibleSpan:
 
 
 class GrowthSpace:
-    def __init__(self, domain, policy):
-        self.region = OrthogonalDomain(domain.outer_outline, domain.holes, policy)
+    def __init__(self, domain, policy, *, point_contacts=frozenset()):
+        self.region = OrthogonalDomain(domain.outer_outline, domain.holes, policy, _point_contacts=point_contacts)
         self.owners = (domain.boundary_index, *domain.hole_boundary_indices)
 
         self.tol = self.region.tolerance

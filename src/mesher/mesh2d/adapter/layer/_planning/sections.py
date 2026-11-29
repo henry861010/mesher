@@ -384,6 +384,8 @@ def partition_sections(data, *, repaired_source=False) -> QuadSectionPlan:
                       parameter="outline_o", point=(point * data["scale"] + data["origin"]).tolist())
     if "outline_anchors" in data:
         anchors = np.vstack((data["outline_anchors"], anchors))
+    if "join_anchors" in data:
+        anchors = np.vstack((anchors, data["join_anchors"]))
     registry = _Seams(data, anchors)
     corners = _make_corners(data, chords, registry)
     if repaired_source:
@@ -411,6 +413,7 @@ def partition_sections(data, *, repaired_source=False) -> QuadSectionPlan:
         raise last_error
     _fail("no existing outer nodes form compatible corner interfaces",
           parameter="outline_o", stage="fixed_boundary_plan",
+          reason="fixed_corner_interfaces_unavailable",
           corner_search=dict(data["_corner_search_stats"]))
 
 
