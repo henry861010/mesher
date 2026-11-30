@@ -336,8 +336,9 @@ See the [API, illustrated comparison and 5,000-pattern benchmark](docs/rectiline
 
 `generate_full_adaptive_mesh()` completes a global orthogonal domain around
 existing focus meshes. Every exterior grows outward and every internal hole
-grows inward once per supplied size. Multiple disconnected focus regions and
-islands nested inside holes are supported. The remaining exterior and hole
+grows inward once per supplied size. Each layer uses `0.5 * element_size` as
+its baseline expansion distance and `element_size` as its target mesh spacing.
+Multiple disconnected focus regions and islands nested inside holes are supported. The remaining exterior and hole
 cores are filled with `generate_rectilinear_mesh_adjust()` using the last size
 and its default adjustment distance and angle.
 
@@ -377,6 +378,14 @@ welds are anchored. Pass original node indices in `fixed_node_ids` to anchor
 additional subdivisions.
 All calls are staged on a private mesh, with one final commit. Any failure
 leaves the caller's arrays unchanged.
+
+Before freezing the final interfaces, the full adapter tries straighter paths
+for adjacent grid lines in the remaining material. An ordered pair can exchange
+which line reaches a prescribed boundary point. Each trial preserves the
+boundary geometry, pattern segments and cell count, and must maintain or
+improve the worst edge aspect ratio of the changed cells. The adapter compares
+maximum deviation from the coordinate axes, then length-weighted RMS deviation.
+A failed final transition can retry the original regional grid.
 
 `max_transition_count` applies to all resampled LINE sections in intermediate
 layers. Both size ratios default to `None`. The example sets both explicitly
@@ -513,7 +522,8 @@ uses the same reach, `effective_expansion_size * expand_ratio`. Snap to the
 first reachable guide at or above the skip threshold. If none is in reach,
 advance one effective expansion size from the current origin.
 For a target of 1000, a skip ratio of 0.5 and only two hard guides at
-offsets 50 and 480, the front is at 1480. Narrow rows target
+offsets 50 and 480, a full-adapter layer advances to 980. A standalone
+layer with its default expansion advances to 1480. Narrow rows target
 tangential spacing of at most their width divided by the ratio. Frozen
 source edges and specified interfaces retain their nodes. `None` and zero
 use the original snap policy. Single-layer diagnostics include the achieved
@@ -549,7 +559,8 @@ the fixed interface. Its supplied spacing takes precedence. `max_added_elements`
 contacts search existing nodes on the corresponding target edges, nearest first,
 without an angle cap. Conflicting assignments try further candidates. Required
 pattern contacts must already be target nodes, and source/target boundary counts
-must have matching parity. Preview validates geometry, not full Quad4 feasibility.
+must have matching parity. Preview tests concrete Quad4 candidates when short
+edges need a joint partition. Ordinary previews validate the section geometry.
 
 Target nodes may already belong to existing elements; consecutive target IDs
 need not be existing edges. Existing elements are never split or modified, so
@@ -568,12 +579,13 @@ for corners and interior edges, rather than a maximum on every element edge.
 Unsupported geometry or an infeasible Quad4 layout fails
 without modifying the mesh.
 
-With `outline_o`, slot and corner repair still run first using the effective
-expansion size, `pattern_lines`, and `expand_ratio` rules above. The supplied target
-replaces only the subsequent outer expansion. Patterns remain boundary/chord
-constraints but do not snap or move that target. No second repair pass is
-triggered by the custom target. Omit `outline_o`, or pass `None`, to retain
-automatic front generation.
+When `outline_o` forms a valid layer around the original source, its prescribed
+turns and open slots determine the front. A target corresponding to a repaired
+source uses the usual expansion and pattern rules for compensation. On a mixed
+contour, the corresponding turns in the target preserve each retained step or
+slot while the other eligible features are filled. The supplied loop must
+then match the repaired outline. Patterns remain boundary and chord
+constraints on the supplied target.
 
 Both entry points default to `repair_slots=True`. This switch enables both
 C/U-shaped slot repair and isolated concave-corner repair. Before expanding,
@@ -597,8 +609,19 @@ Each supported region is filled in a temporary Quad4 mesh. The adapter rebuilds
 the selected outline and then applies the usual full expansion to that repaired
 source. Corner repair therefore fills the step before growing the new outline;
 it does not stop at filling the original overlap. All original nodes, elements,
-and edge segments remain fixed. Set `repair_slots=False` to disable both repair
-types and retain the original strict expansion and section behavior.
+and edge segments remain fixed. Set `repair_slots=False` to skip both repairs.
+
+On the resulting front, a short step can share one seam between its inner corner
+and its outer lip. The two inner corners of an open slot reserve the floor's
+existing nodes together. If their section templates cannot fit, a constrained
+Quad4 patch can cover the same floor while preserving the opening. Local
+candidate selection compares the worst Gauss-point Jacobian ratio, then the
+shortest optional outer interval. Ordinary sections win a tie. The short-edge
+ratio of 0.5 to 1.2 prioritizes inspection. Actual advances, source sampling and
+required contacts determine the partition. When a local search runs,
+`diagnostics["local_section_selection"]` gives its source edges, feasible
+candidate count, and the ordinary and selected quality measurements. Outer-edge
+lengths use model coordinates. A fixed interface can have no optional interval.
 
 Repair mouth segments and shared pattern chords target the same local size
 `h_b`: the median segment length across the frozen repair boundaries,

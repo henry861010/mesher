@@ -105,7 +105,7 @@ class JoinMovementTests(unittest.TestCase):
             return validate(*args, **kwargs)
 
         with patch.object(_full, '_validate_complete', reject_first):
-            result = generate_full_adaptive_mesh(mesh, [.85], outer_outline=FullJoinShapeTests.frame,
+            result = generate_full_adaptive_mesh(mesh, [1.7], outer_outline=FullJoinShapeTests.frame,
                                                  tolerance=1e-6)
         self.assertTrue(trials[0])
         self.assertEqual(trials[1:], [{}])

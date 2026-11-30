@@ -17,6 +17,8 @@ from ....model import Mesh2D
 from .._geometry import BoxIndex, area, area_epsilon, cross, on_segment, point_location, segment_contacts
 from .._limits import ElementLimitExceeded, check_element_limit
 from .._old_mesh import edge_membership, old_edge_keys
+from .._planning.front import _outline_o_directions
+from .._planning.mapping import valid_interface
 from .._types import QuadLayerError
 
 
@@ -271,6 +273,66 @@ def _repair_features(data):
     return [(kind, index, feature)
             for kind, features in (("slot", _find_slots(data)), ("corner", _find_corners(data)))
             for index, feature in enumerate(features)]
+
+
+def repairs_for_target(features, data, target):
+    """Keep the automatic repairs whose recess is absent from the supplied contour."""
+    if not features:
+        return features
+    tol = data["tol"]
+    points = target if area(target) < 0 else target[::-1]
+    directions = _outline_o_directions(points, tol)
+    bends = np.flatnonzero(np.any(directions != np.roll(directions, 1, axis=0), axis=1))
+    corners, directions = points[bends], directions[bends]
+    turns = cross(np.roll(directions, 1, axis=0), directions)
+    band = dict(data, inner=data["source"], outer=points, front=points)
+
+    def visible_wall(source_edge, target_edge):
+        # Look across a piece of wall common to both tangential spans. A
+        # separated notch further along that normal cannot capture this one.
+        chain = data["chains"][source_edge]
+        side = corners[[target_edge, (target_edge + 1) % len(corners)]]
+        tangent, normal = data["directions"][source_edge], data["normals"][source_edge]
+        src, dst = chain @ tangent, side @ tangent
+        low, high = max(src[0], dst[0]), min(src[-1], dst[-1])
+        if high - low <= tol:
+            return False
+        along = (low + high) * .5
+        p = tangent * along + normal * np.interp(along, src, chain @ normal)
+        q = tangent * along + normal * np.interp(along, dst, side @ normal)
+        return valid_interface(p, q, band)
+
+    def retained(feature):
+        is_slot = isinstance(feature, _Slot)
+        count = len(feature.edges)
+        for first in range(len(corners)):
+            edges = (first + np.arange(count)) % len(corners)
+            end = (first + count) % len(corners)
+            if (turns[first] >= 0 or turns[end] >= 0 or np.any(turns[edges[1:]] <= 0)
+                    or not np.array_equal(directions[edges], data["directions"][list(feature.edges)])):
+                continue
+            supports = list(zip(feature.edges, edges))
+            if not is_slot:
+                supports.extend((((feature.edges[0] - 1) % len(data["chains"]), first - 1),
+                                 ((feature.edges[-1] + 1) % len(data["chains"]), end)))
+            if any(corners[j] @ data["normals"][i] <= np.max(data["chains"][i] @ data["normals"][i]) + tol
+                   for i, j in supports):
+                continue
+            # The two opposed slot walls bound the target floor strictly
+            # inside that slot's width. An isolated step has no opposing
+            # walls. Match both of its convex ends and the concave knee
+            # across the annulus, even when a target arm lies past a lip.
+            if is_slot:
+                matches = visible_wall(feature.edges[1], edges[1])
+            else:
+                source = [data["chains"][i][0] for i in feature.edges] + [data["chains"][feature.edges[-1]][-1]]
+                matches = all(valid_interface(p, corners[j], band)
+                              for p, j in zip(source, (*edges, end)))
+            if matches:
+                return True
+        return False
+
+    return [entry for entry in features if not retained(entry[2])]
 
 
 def _occupied_geometry(mesh, data):

@@ -137,9 +137,9 @@ class DenseGapTests(unittest.TestCase):
                         self.assertEqual(set(result.outline), set(target))
 
     def test_full_mesh_replays_custom_gap_decisions_from_preview(self):
-        mesh, outline = two_runs(40.)
+        mesh, outline = two_runs(20.)
         settings = dict(small_element_size=5., dense_mapping_angle=45., dense_min_gap_ratio=.75)
-        plan = plan_quad_sections(mesh, outline, 10., **settings)
+        plan = plan_quad_sections(mesh, outline, 10., expand_size=5., **settings)
         result = generate_full_adaptive_mesh(mesh, [10.], **settings, outer_outline=[
             [-50., -50.], [300., -50.], [300., 150.], [-50., 150.]])
         layer = result.diagnostics["layers"][0][0]

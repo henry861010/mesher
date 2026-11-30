@@ -54,7 +54,7 @@ def fixture(case, count):
     return rectangle(0, 0, 12*columns, 240), holes, lines, 4, 1_000_000
 
 
-def sample(case, count):
+def sample(case, count, *, remaining_alignment=False):
     outer, holes, lines, target, budget = fixture(case, count)
     start = perf_counter()
     try:
@@ -68,6 +68,11 @@ def sample(case, count):
     else:
         if case == "dense":
             raise AssertionError("dense input should exceed the element budget")
+        if remaining_alignment:
+            from mesher.mesh2d.adapter._remaining_grid import align_remaining_grid
+            from mesher.tolerance import resolve_tolerance
+
+            result = align_remaining_grid(result, [outer, *holes], lines, target, resolve_tolerance().absolute)
         d = result.diagnostics
         data = {key: d[key] for key in ("candidate_comparisons", "shared_grid_lines",
                                         "competing_layouts", "node_count", "element_count", "quality")}
@@ -99,8 +104,10 @@ def sample(case, count):
     return data
 
 
-def summarize(case, count, repeats, source=None):
+def summarize(case, count, repeats, source=None, *, remaining_alignment=False):
     cmd = [sys.executable, __file__, "--case", case, "--worker", str(count)]
+    if remaining_alignment:
+        cmd.append("--remaining-alignment")
     env = os.environ.copy()
     if source:
         env["PYTHONPATH"] = os.pathsep.join((str(source.resolve()), env.get("PYTHONPATH", "")))
@@ -120,12 +127,14 @@ def main():
     parser.add_argument("--output", type=Path)
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--worker", type=int, help=argparse.SUPPRESS)
+    parser.add_argument("--remaining-alignment", action="store_true",
+                        help="compare the same grid before and after final adaptive-interface alignment")
     parser.add_argument("--dense", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.worker:
         # Accept the original worker form, which used an optional --dense flag.
         case = ("dense" if args.dense else "sparse") if args.case == "all" else args.case
-        print(json.dumps(sample(case, args.worker)))
+        print(json.dumps(sample(case, args.worker, remaining_alignment=args.remaining_alignment)))
         return
     if args.repeats < 1:
         parser.error("--repeats must be positive")
@@ -144,7 +153,9 @@ def main():
                          max_elements=1_000_000 if case == "mixed" else 100_000)
             if args.baseline_src:
                 entry["baseline"] = summarize(case, count, args.repeats, args.baseline_src)
-            entry.update(summarize(case, count, args.repeats))
+            if args.remaining_alignment:
+                entry["before_alignment"] = summarize(case, count, args.repeats)
+            entry.update(summarize(case, count, args.repeats, remaining_alignment=args.remaining_alignment))
             report["samples"].append(entry)
     representation = json.dumps(report, indent=2) + "\n"
     if args.output:

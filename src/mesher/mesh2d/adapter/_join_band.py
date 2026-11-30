@@ -4,6 +4,7 @@ from __future__ import annotations
 import numpy as np
 
 from ._contact import Side, _advance
+from ._full_geometry import full_expand_size
 
 
 class BandProjection:
@@ -21,7 +22,7 @@ class BandProjection:
         if side not in self.cache:
             sweeps, _ = _advance([side], self.size, self.patterns, self.ratio, self.floor,
                                  self.policy, self.space, None)
-            spans = self.space.intervals(*points, sign, self.patterns, reach=self.size*self.ratio,
+            spans = self.space.intervals(*points, sign, self.patterns, reach=full_expand_size(self.size)*self.ratio,
                                          skip=self.size*self.floor, preserve_partitions=True)
             self.cache[side] = sweeps, spans
         sweeps, spans = self.cache[side]

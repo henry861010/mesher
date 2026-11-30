@@ -235,7 +235,7 @@ class FullAdaptiveMeshTests(unittest.TestCase):
         chain, = result.front_chains[0][0]
         self.assertFalse(chain.closed)
         xy = result.mesh.nodes[:, :2]
-        seam_node, = np.flatnonzero(np.all(xy == [2.5, .75], axis=1))
+        seam_node, = np.flatnonzero(np.all(xy == [2.25, .75], axis=1))
         self.assertIn(seam_node, chain.nodes)
         ends = xy[np.asarray(chain.nodes)[[0, -1]]]
         np.testing.assert_array_equal(ends[:, 0], [-.25, -.25])
@@ -249,7 +249,7 @@ class FullAdaptiveMeshTests(unittest.TestCase):
     def test_wall_keeps_prescribed_vertex_after_contact_in_an_earlier_layer(self):
         wall_point = [-.25, .123]
         outer = [*list(_rectangle(-.25, -1.5, 3.5, 3.5)), wall_point]
-        result = self.run_full(_cell_mesh(_block()), [.35, .5], outer)
+        result = self.run_full(_cell_mesh(_block()), [.7, .5], outer)
         self.assertIn(tuple(wall_point), map(tuple, result.mesh.nodes[result.outer_outline, :2]))
         self.assertTrue(all(not layer[0][0].closed for layer in result.front_chains))
         self.assertEqual(result.diagnostics["global_regions"][0]["diagnostics"]["strategy"], "adjusted")
@@ -277,7 +277,7 @@ class FullAdaptiveMeshTests(unittest.TestCase):
         self.assertCountEqual(events[2:], ["clipped", "ordinary"])
 
     def test_terminal_gap_repair_precedes_adjusted_grid(self):
-        mesh = _cell_mesh(_block() | _block(9, 0), spacing=1.)
+        mesh = _cell_mesh(_block() | _block(7, 0), spacing=1.)
         adjusted = _full.generate_rectilinear_mesh_adjust
         with patch.object(_local_layers, "build_join", wraps=_local_layers.build_join) as repair:
             def build_grid(*args, **kwargs):
@@ -325,7 +325,7 @@ class FullAdaptiveMeshTests(unittest.TestCase):
                               tolerance=tolerance)
 
     def test_near_wall_front_snaps_only_within_tolerance(self):
-        outer = _rectangle(-0.5001, -0.5001, 2.5001, 2.5001)
+        outer = _rectangle(-0.2501, -0.2501, 2.2501, 2.2501)
         for tolerance, closed in ((2e-4, False), (1e-6, True)):
             with self.subTest(tolerance=tolerance):
                 result = self.run_full(_cell_mesh(_block()), [0.5], outer, tolerance=tolerance)
@@ -361,7 +361,7 @@ class FullAdaptiveMeshTests(unittest.TestCase):
                 # sorting or implicit extra collar before the global region.
                 distance = 0.0
                 for size, layer in zip(sizes, result.layer_outlines):
-                    distance += size
+                    distance += 0.5 * size
                     xy = result.mesh.nodes[_flat(layer[0]), :2]
                     np.testing.assert_allclose(xy.min(axis=0), [-distance, -distance])
                     np.testing.assert_allclose(xy.max(axis=0), [2 + distance, 2 + distance])
@@ -404,13 +404,13 @@ class FullAdaptiveMeshTests(unittest.TestCase):
                                pattern_lines=pattern)
         np.testing.assert_array_equal(pattern, before)
         front = result.mesh.nodes[_flat(result.layer_outlines[-1][0]), :2]
-        self.assertTrue(np.any(np.all(np.isclose(front, [-0.5, 0.37], atol=1e-12), axis=1)))
+        self.assertTrue(np.any(np.all(np.isclose(front, [-0.25, 0.37], atol=1e-12), axis=1)))
         global_diagnostics = result.diagnostics["global_regions"][0]["diagnostics"]
         self.assertTrue(global_diagnostics["parity_repairs"], "fixture must exercise global parity repair")
 
     def test_expand_ratio_controls_pattern_selected_front(self):
-        pattern = [[[0.5, 2.7], [1.5, 2.7]]]
-        for ratio, expected_top in ((1.0, 2.5), (1.5, 2.7)):
+        pattern = [[[0.5, 2.35], [1.5, 2.35]]]
+        for ratio, expected_top in ((1.0, 2.25), (1.5, 2.35)):
             with self.subTest(expand_ratio=ratio):
                 result = self.run_full(_cell_mesh(_block()), [0.5], _rectangle(-2, -2, 4, 4),
                                        expand_ratio=ratio, pattern_lines=pattern)
@@ -429,7 +429,7 @@ class FullAdaptiveMeshTests(unittest.TestCase):
     def test_later_layer_collision_and_touch_share_an_interface(self):
         for final_size in (0.5, 0.75):
             with self.subTest(final_size=final_size):
-                result = self.run_full(_cell_mesh(_block() | _block(8, 0)), [0.5, final_size],
+                result = self.run_full(_cell_mesh(_block() | _block(6, 0)), [0.5, final_size],
                                        _rectangle(-4, -4, 10, 6))
                 self.assertTrue(all(result.layer_outlines[0]))
                 self.assertEqual(result.layer_outlines[1], [[], []])
@@ -437,13 +437,13 @@ class FullAdaptiveMeshTests(unittest.TestCase):
 
     def test_filled_hole_stops_growing(self):
         mesh = _cell_mesh(_block(width=8, height=8) - _block(3, 3, 2, 2))
-        result = self.run_full(mesh, [0.25, 0.5], _rectangle(-3, -3, 7, 7))
+        result = self.run_full(mesh, [0.5, 1.0], _rectangle(-3, -3, 7, 7))
         hole, = [d["boundary_index"] for d in result.diagnostics["boundaries"] if d["kind"] == "hole"]
         self.assertEqual(result.front_chains[1][hole], [])
 
     def test_growth_past_wall_ends_on_wall(self):
         result = self.run_full(_cell_mesh(_block()), [0.5, 0.5],
-                               _rectangle(-0.75, -0.75, 2.75, 2.75))
+                               _rectangle(-0.375, -0.375, 2.375, 2.375))
         self.assertTrue(result.layer_outlines[0][0])
         self.assertEqual(result.front_chains[1][0], [])
 

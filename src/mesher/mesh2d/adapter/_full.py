@@ -14,6 +14,7 @@ from numpy.typing import NDArray
 from ..generators import generate_rectilinear_mesh_adjust
 from ..generators._canonical import canonical_geometry
 from ..model import Mesh2D
+from ._remaining_grid import align_remaining_grid
 from ._contact import FrontChain
 from ._local_layers import LocalLayers
 from ._lookahead import reserve_ordinary_fronts, sample_with_reservations
@@ -32,6 +33,7 @@ from .layer._line_policy import (DEFAULT_DENSE_MIN_GAP_RATIO, DEFAULT_MAX_TRANSI
                                  validate_dense_parameters, validate_line_parameters)
 from .layer._mesher import _generate_layer_adaptive_mesh, _prepare_plan, _world_section_plan
 from .layer._limits import check_element_limit
+from .layer._packed_boxes import PackedBoxes
 from .layer._pattern_index import PatternIndex, record_work
 from .layer._patterns import AxisPattern
 from .layer._validation import _check_attachment_fans, _check_edge_geometry, _check_overlaps, _check_patterns
@@ -199,7 +201,7 @@ def _validate_complete(mesh, source_nodes, source_elements, outer, outer_ids, *,
     tol = max(128 * np.finfo(float).eps,
               4 * abs(float(np.spacing(np.max(np.abs(mesh.nodes[:, :2]))))) / scale)
     edge_points = xy[keys]
-    edge_index = BoxIndex(edge_points.min(axis=1), edge_points.max(axis=1), tol)
+    edge_index = PackedBoxes(edge_points.min(axis=1), edge_points.max(axis=1), tol)
     if tolerance is not None:
         tolerance.check_resolution(mesh.nodes[len(source_nodes):, :2], stage="full_mesh_validation",
                                    source="adaptive_completion")
@@ -214,7 +216,7 @@ def _validate_complete(mesh, source_nodes, source_elements, outer, outer_ids, *,
                                      code="feature_below_resolution", stage="full_mesh_validation",
                                      edge=block[row, [column, (column + 1) % 4]].tolist(),
                                      tolerance=tolerance.absolute)
-    cell_index = BoxIndex(cells.min(axis=1), cells.max(axis=1), tol)
+    cell_index = PackedBoxes(cells.min(axis=1), cells.max(axis=1), tol)
     empty_index = BoxIndex(np.empty((0, 2)), np.empty((0, 2)), tol)
     _check_edge_geometry(keys, edge_points, np.empty((0, 2), dtype=np.int64),
                          np.empty((0, 2, 2)), edge_index, empty_index, tol,
@@ -294,6 +296,7 @@ def generate_full_adaptive_mesh(
 
     Each original exterior grows outward and each hole grows inward once per
     size, in the supplied order (equal and decreasing sizes are allowed). The
+    expansion baseline for each layer is ``0.5 * element_size``. The
     final size also controls adjusted rectilinear completion of every remaining
     void. After gap repairs, all final footprints are planned, including clipped
     wall contacts. The adjusted grids supply the fixed interfaces for ordinary
@@ -342,9 +345,9 @@ def generate_full_adaptive_mesh(
 
     With a positive ``min_expand_ratio``, near parallel guides remain meshed
     inside the layer. Each skipped guide restarts the search with reach
-    ``element_size * expand_ratio``. If no guide is in reach, advance one
-    element size from the current origin. At a physical wall, growth terminates on the
-    wall. Subsequent layers advance only from free chains; a filled hole has no remaining chain.
+    ``0.5 * element_size * expand_ratio``. If no guide is in reach, advance
+    half the layer's element size from the current origin. Growth stops at a
+    physical wall. Subsequent layers advance only from free chains.
 
     All work is staged privately. Success updates and returns the original mesh;
     any failure leaves both original arrays unchanged. QuadLayerError context
@@ -486,6 +489,8 @@ def generate_full_adaptive_mesh(
         plan = _call(lambda: _world_section_plan(*_prepare_plan(
                          working, outline, final_size, patterns, ratio, policy, min_expand_ratio=floor,
                          _prepared_source=sources.prepared[boundary_index],
+                         max_transition_count=max_transition_count, min_size_ratio=min_size_ratio,
+                         max_size_ratio=max_size_ratio,
                          small_element_size=small_element_size,
                          small_element_group_count=small_element_group_count,
                          dense_mapping_angle=dense_mapping_angle, dense_min_gap_ratio=dense_min_gap_ratio)),
@@ -513,50 +518,72 @@ def generate_full_adaptive_mesh(
                      for front, contacts in zip(fronts, dense_targets)]
     validate_fronts(topology, fronts, stage="final_front_validation", layer_index=final_index)
 
-    regions, global_diagnostics = [], []
-    targets = [None] * len(outlines)
+    baseline, regions = [], []
     for region_index, domain in enumerate(complement_domains(topology, fronts)):
         lines = pattern_index.regional_lines(domain.outer_outline, policy.absolute)
-        result = _build_global_grid(final_size, domain.outer_outline, domain.holes, lines,
-                                    policy, final_index, region_index)
-        if domain.boundary_index is not None:
-            targets[domain.boundary_index] = result.mesh.nodes[result.outer_outline, :2].copy()
-        for boundary_index, hole_ids in zip(domain.hole_boundary_indices, result.hole_outlines):
-            targets[boundary_index] = result.mesh.nodes[hole_ids, :2].copy()
-        regions.append((domain, result))
-        global_diagnostics.append({"region_index": region_index,
-                                   "outer_boundary_index": domain.boundary_index,
-                                   "hole_boundary_indices": list(domain.hole_boundary_indices),
-                                   "diagnostics": result.diagnostics})
+        grid = _build_global_grid(final_size, domain.outer_outline, domain.holes, lines,
+                                  policy, final_index, region_index)
+        baseline.append((domain, grid))
+        regions.append((domain, align_remaining_grid(grid, [domain.outer_outline, *domain.holes],
+                                                     lines, final_size, policy.absolute)))
 
-    current, diagnostics = [], []
-    for boundary_index, (outline, target) in enumerate(zip(outlines, targets)):
-        if target is None:
-            raise QuadLayerError("a boundary has no global interface", stage="final_layer_construction",
-                                 boundary_index=boundary_index, layer_index=final_index)
-        # Stage interface nodes on the private copy; the caller is committed only
-        # after both adaptive and global elements have passed final validation.
-        target_ids = np.arange(working.node_count, working.node_count + len(target), dtype=np.int64)
-        working.nodes = np.vstack((working.nodes, np.column_stack((target, np.zeros(len(target))))))
-        result = _call(lambda: _build_prepared_layer(
-                            working, outline, sources.prepared[boundary_index], final_size, expand_ratio=ratio,
-                            tolerance=policy, min_expand_ratio=floor,
-                            pattern_lines=patterns, outline_o=target_ids, fixed_outer_boundary=True,
-                            small_element_size=small_element_size,
-                            small_element_group_count=small_element_group_count,
-                            dense_mapping_angle=dense_mapping_angle, dense_min_gap_ratio=dense_min_gap_ratio,
-                            _dense_seam_targets=dense_targets[boundary_index],
-                            _dense_gap_limited=gap_limited[boundary_index]),
-                       stage="final_layer_construction", layer_index=final_index,
-                       boundary_index=boundary_index)
-        current.append(result.outline)
-        diagnostics.append(result.diagnostics)
+    def complete(final_mesh):
+        targets = [None] * len(outlines)
+        global_diagnostics = []
+        for region_index, (domain, result) in enumerate(regions):
+            if domain.boundary_index is not None:
+                targets[domain.boundary_index] = result.mesh.nodes[result.outer_outline, :2].copy()
+            for boundary_index, hole_ids in zip(domain.hole_boundary_indices, result.hole_outlines):
+                targets[boundary_index] = result.mesh.nodes[hole_ids, :2].copy()
+            global_diagnostics.append({"region_index": region_index,
+                                       "outer_boundary_index": domain.boundary_index,
+                                       "hole_boundary_indices": list(domain.hole_boundary_indices),
+                                       "diagnostics": result.diagnostics})
+
+        current, diagnostics = [], []
+        for boundary_index, (outline, target) in enumerate(zip(outlines, targets)):
+            if target is None:
+                raise QuadLayerError("a boundary has no global interface", stage="final_layer_construction",
+                                     boundary_index=boundary_index, layer_index=final_index)
+            # Stage interface nodes on the private copy; the caller is committed only
+            # after both adaptive and global elements have passed final validation.
+            target_ids = np.arange(final_mesh.node_count, final_mesh.node_count + len(target), dtype=np.int64)
+            final_mesh.nodes = np.vstack((final_mesh.nodes, np.column_stack((target, np.zeros(len(target))))))
+            result = _call(lambda: _build_prepared_layer(
+                                final_mesh, outline, sources.prepared[boundary_index], final_size, expand_ratio=ratio,
+                                tolerance=policy, min_expand_ratio=floor,
+                                pattern_lines=patterns, outline_o=target_ids, fixed_outer_boundary=True,
+                                small_element_size=small_element_size,
+                                small_element_group_count=small_element_group_count,
+                                dense_mapping_angle=dense_mapping_angle, dense_min_gap_ratio=dense_min_gap_ratio,
+                                _dense_seam_targets=dense_targets[boundary_index],
+                                _dense_gap_limited=gap_limited[boundary_index]),
+                           stage="final_layer_construction", layer_index=final_index,
+                           boundary_index=boundary_index)
+            current.append(result.outline)
+            diagnostics.append(result.diagnostics)
+        completed, outer_ids = _call(lambda: _assemble(final_mesh, current, regions), stage="global_assembly")
+        validate(completed, outer_ids, events)
+        return completed, outer_ids, current, diagnostics, global_diagnostics
+
+    while True:
+        aligned = [i for i, (_, grid) in enumerate(regions) if grid is not baseline[i][1]]
+        try:
+            result = complete(Mesh2D(working.nodes, working.elements) if aligned else working)
+            break
+        except QuadLayerError as error:
+            if not aligned:
+                raise
+            boundary = error.context.get("boundary_index")
+            failed = [i for i in aligned if boundary is not None and
+                      boundary in (regions[i][0].boundary_index, *regions[i][0].hole_boundary_indices)]
+            for i in failed or aligned:
+                regions[i] = baseline[i]
+    completed, outer_ids, current, diagnostics, global_diagnostics = result
     layer_outlines.append(current)
     active.append([dict(boundary_indices=[i], closed=True, nodes=o) for i, o in enumerate(current)])
     layer_diagnostics.append(diagnostics)
-    completed, outer_ids = _call(lambda: _assemble(working, current, regions), stage="global_assembly")
     front_chains.append([[FrontChain(o, True)] for o in current])
-    validate(completed, outer_ids, events)
     return finish(completed, outer_ids, front_chains, global_diagnostics)
 
 

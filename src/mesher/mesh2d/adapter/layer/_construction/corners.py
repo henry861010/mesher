@@ -6,7 +6,7 @@ import heapq
 import numpy as np
 
 from .._limits import ElementLimitExceeded, bounded_outer_counts, outer_segment_counts
-from .units import SectionPatch, assemble_section
+from .units import SectionPatch, UnitPlan, assemble_section, quality_score
 from .patch import _four_sided_units
 
 
@@ -93,13 +93,38 @@ def _inner_sides(source_chains, outer, left, right, split, kind):
             _join(left_arm[::-1], left[::-1]))
 
 
+def _slot_unit(source, sampled, left, right, tol, limit, validate_unit):
+    """Quadrangulate only the two reserved inner corners and their common floor."""
+    from ..._constrained_faces import quadrangulate_face
+    chains = (source, right, sampled[::-1], left[::-1])
+    boundary = np.vstack([chain[:-1, :2] for chain in chains])
+    points = list(boundary)
+    lookup = {tuple(point): i for i, point in enumerate(points)}
+
+    def node(point):
+        key = tuple(point)
+        if key not in lookup:
+            lookup[key] = len(points)
+            points.append(point)
+        return lookup[key]
+
+    ids = list(range(len(points)))
+    cells = np.asarray(quadrangulate_face(ids, points, node, tol, limit, {}), dtype=np.int64)
+    nodes = np.column_stack((points, np.zeros(len(points))))
+    offsets = np.cumsum([0, *(len(chain) - 1 for chain in chains)])
+    sides = tuple(np.arange(a, b + 1) % len(boundary) for a, b in zip(offsets, offsets[1:]))
+    if validate_unit:
+        validate_unit(nodes, cells)
+    return UnitPlan(nodes, cells, sides, "slot_face", quality_score(nodes, cells))
+
+
 def plan_corner(kind: str, source_chains: tuple[np.ndarray, ...], outer: np.ndarray,
                 left: np.ndarray, right: np.ndarray, corner_front: np.ndarray,
                 h: float, tol: float, *,
                 max_added_elements: int | None = None,
                 fixed_outer_boundary: bool = False, validate_unit=None) -> list[SectionPatch]:
     """Produce feasible concrete patches for one fixed seam-state pair."""
-    if kind not in {"OUTER", "INNER", "INNER_LEFT", "INNER_RIGHT", "INNER_BOTH"}:
+    if kind not in {"OUTER", "INNER", "INNER_LEFT", "INNER_RIGHT", "INNER_BOTH", "U_SLOT"}:
         raise ValueError("unknown corner section kind")
     source = _join(*source_chains)
     count = len(source) - 1
@@ -108,16 +133,20 @@ def plan_corner(kind: str, source_chains: tuple[np.ndarray, ...], outer: np.ndar
     for sampled, error in _outer_candidates(outer, count, len(left), len(right), h, tol,
                                             max_added_elements, limit_errors,
                                             fixed_outer_boundary=fixed_outer_boundary):
-        matches = np.flatnonzero(np.linalg.norm(sampled[:, :2] - corner_front[:2], axis=1) <= tol)
-        if not len(matches):
-            raise ValueError("corner front point must remain a mandatory anchor")
-        if len(matches) > 1:
-            continue
-        split = int(matches[0])
+        if kind != "U_SLOT":
+            matches = np.flatnonzero(np.linalg.norm(sampled[:, :2] - corner_front[:2], axis=1) <= tol)
+            if not len(matches):
+                raise ValueError("corner front point must remain a mandatory anchor")
+            if len(matches) > 1:
+                continue
+            split = int(matches[0])
         try:
-            sides = (_outer_sides(source, sampled, left, right, split) if kind == "OUTER"
-                     else _inner_sides(source_chains, sampled, left, right, split, kind))
-            units = _four_sided_units(sides, tol, max_added_elements, validate_unit=validate_unit)
+            if kind == "U_SLOT":
+                units = [_slot_unit(source, sampled, left, right, tol, max_added_elements, validate_unit)]
+            else:
+                sides = (_outer_sides(source, sampled, left, right, split) if kind == "OUTER"
+                         else _inner_sides(source_chains, sampled, left, right, split, kind))
+                units = _four_sided_units(sides, tol, max_added_elements, validate_unit=validate_unit)
             results.append(assemble_section(units, source, sampled, left, right, error, tol))
         except ElementLimitExceeded as error:
             limit_errors.append(error)

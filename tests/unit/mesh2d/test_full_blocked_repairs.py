@@ -33,7 +33,7 @@ class FullBlockedRepairTests(unittest.TestCase):
                         if obstructed:
                             mesh = EditorMesh2D.merge(mesh, generate_rectilinear_mesh(.25, *inside))
                         nodes, cells = mesh.nodes.copy(), mesh.elements.copy()
-                        result = generate_full_adaptive_mesh(mesh, [size], outer_outline=OUTER,
+                        result = generate_full_adaptive_mesh(mesh, [2 * size], outer_outline=OUTER,
                                                              min_expand_ratio=floor)
                         self.assert_complete(result, OUTER, nodes, cells)
                         left = result.diagnostics["layers"][0][0]
@@ -57,7 +57,7 @@ class FullBlockedRepairTests(unittest.TestCase):
                 with self.subTest(kind=kind, floor=floor):
                     mesh, _ = fixture()
                     nodes, cells = mesh.nodes.copy(), mesh.elements.copy()
-                    result = generate_full_adaptive_mesh(mesh, [size], outer_outline=wall,
+                    result = generate_full_adaptive_mesh(mesh, [2 * size], outer_outline=wall,
                                                          min_expand_ratio=floor)
                     np.testing.assert_array_equal(mesh.nodes[:len(nodes)], nodes)
                     np.testing.assert_array_equal(mesh.elements[:len(cells)], cells)
@@ -79,7 +79,7 @@ class FullBlockedRepairTests(unittest.TestCase):
         for pair in ((body, insert), (insert, body)):
             mesh = EditorMesh2D.merge(*pair)
             nodes, cells = mesh.nodes.copy(), mesh.elements.copy()
-            result = generate_full_adaptive_mesh(mesh, [.5], outer_outline=outer)
+            result = generate_full_adaptive_mesh(mesh, [1.], outer_outline=outer)
             self.assert_complete(result, outer, nodes, cells)
             record, = [r for r in result.diagnostics["layers"][0] if r["slot_repairs"]]
             accepted, = record["slot_repairs"]
@@ -96,7 +96,7 @@ class FullBlockedRepairTests(unittest.TestCase):
         for pair in ((first, second), (second, first)):
             mesh = EditorMesh2D.merge(*pair)
             nodes, cells = mesh.nodes.copy(), mesh.elements.copy()
-            result = generate_full_adaptive_mesh(mesh, [1.], outer_outline=outer)
+            result = generate_full_adaptive_mesh(mesh, [2.], outer_outline=outer)
             self.assert_complete(result, outer, nodes, cells)
             for owner, record in enumerate(result.diagnostics["layers"][0]):
                 self.assertEqual(record["corner_repairs"], [])
@@ -110,7 +110,7 @@ class FullBlockedRepairTests(unittest.TestCase):
             mesh, _ = _c_slot(2.25)
             outer = [(wall, -2), (5, -2), (5, 5), (wall, 5)]
             nodes, cells = mesh.nodes.copy(), mesh.elements.copy()
-            result = generate_full_adaptive_mesh(mesh, [.5], outer_outline=outer)
+            result = generate_full_adaptive_mesh(mesh, [1.], outer_outline=outer)
             self.assert_complete(result, outer, nodes, cells)
             record, = result.diagnostics["layers"][0]
             if meets_wall:
@@ -140,21 +140,32 @@ class FullBlockedRepairTests(unittest.TestCase):
                     np.testing.assert_array_equal(mesh.nodes, nodes)
                     np.testing.assert_array_equal(mesh.elements, cells)
 
-    def test_standalone_repair_identifies_the_obstructing_prescribed_wall_edge(self):
+    def test_prescribed_wall_retains_an_open_slot_or_identifies_a_blocked_stair(self):
         for kind, fixture, size, _, wall in CASES:
-            mesh, outline = fixture()
-            wall_ids = np.arange(mesh.node_count, mesh.node_count + len(wall))
-            points = np.column_stack((wall, np.zeros(len(wall))))
-            mesh.replace_data(nodes=np.vstack((mesh.nodes, points)), elements=mesh.elements)
-            edges = {frozenset(edge) for edge in zip(wall_ids, np.roll(wall_ids, -1))}
             for api in (plan_quad_sections, generate_layer_adaptive_mesh):
                 with self.subTest(kind=kind, api=api.__name__):
+                    mesh, outline = fixture()
+                    wall_ids = np.arange(mesh.node_count, mesh.node_count + len(wall))
+                    points = np.column_stack((wall, np.zeros(len(wall))))
+                    mesh.replace_data(nodes=np.vstack((mesh.nodes, points)), elements=mesh.elements)
                     nodes, cells = mesh.nodes.copy(), mesh.elements.copy()
+                    if kind == "slot":
+                        # This prescribed C-shaped annulus leaves 0.5 between its walls.
+                        result = api(mesh, outline, size, outline_o=wall_ids)
+                        self.assertEqual(result.diagnostics["slot_repairs"], [])
+                        if api is plan_quad_sections:
+                            self.assertEqual(set(map(tuple, result.front[:, :2])), set(wall))
+                        else:
+                            self.assertTrue(set(wall_ids) <= set(result.outline))
+                        np.testing.assert_array_equal(mesh.nodes[:len(nodes)], nodes)
+                        np.testing.assert_array_equal(mesh.elements[:len(cells)], cells)
+                        continue
                     with self.assertRaises(QuadLayerError) as raised:
                         api(mesh, outline, size, outline_o=wall_ids)
                     self.assertEqual(raised.exception.context["reason"], "blocked_repair")
                     blocker = raised.exception.context["blocker"]
                     self.assertEqual(blocker["kind"], "wall")
+                    edges = {frozenset(edge) for edge in zip(wall_ids, np.roll(wall_ids, -1))}
                     self.assertIn(frozenset(blocker["edge"]), edges)
                     np.testing.assert_array_equal(mesh.nodes, nodes)
                     np.testing.assert_array_equal(mesh.elements, cells)

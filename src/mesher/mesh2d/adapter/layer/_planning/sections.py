@@ -11,6 +11,7 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
+from .._fixed_boundary import check_fixed_parity
 from .._geometry import BoxIndex, area, area_epsilon, cross, on_segment, point_location, segment_contacts
 from .._pattern_index import record_work
 from .._patterns import covered_intervals, pattern_contacts
@@ -18,6 +19,7 @@ from .._types import QuadLayerError, QuadSectionPlan, Seam, Section
 from .dense import DenseLinePartition
 from .fixed_corners import fixed_corner_layouts
 from .mapping import canonical_target, corner_distances, target_node_id
+from .short_edges import coupled_reservations
 
 
 def _fail(message, *, patterns=False, **context):
@@ -196,7 +198,11 @@ class _Seams:
         if len(points) < 2:
             _fail("a section interface has zero length")
         for seam in self.items:
-            if _same(points[0], seam.points[0], self.data["tol"]) and _same(points[-1], seam.points[-1], self.data["tol"]):
+            if (len(points) == len(seam.points)
+                    and _same(points[0], seam.points[0], self.data["tol"])
+                    and _same(points[-1], seam.points[-1], self.data["tol"])
+                    and all(_same(a, b, self.data["tol"])
+                            for a, b in zip(points[1:-1], seam.points[1:-1]))):
                 return seam.id
         seam_id = len(self.items)
         self.items.append(Seam(seam_id, _readonly(points), (),
@@ -212,7 +218,7 @@ def _nearest_anchor(chain, corner_at_end, target, data):
     return max(tied) if corner_at_end else min(tied)
 
 
-def _make_corners(data, chords, seams):
+def _make_corners(data, chords, seams, reservations=None):
     chains, ids, front, normals = data["chains"], data["ids"], data["front"], data["normals"]
     tol, count = data["tol"], len(chains)
     corners = []
@@ -231,6 +237,9 @@ def _make_corners(data, chords, seams):
             continue
         left_index = _nearest_anchor(chains[previous], True, target, data)
         right_index = _nearest_anchor(chains[index], False, target, data)
+        if reservations:
+            left_index = reservations.get((previous, True), left_index)
+            right_index = reservations.get((index, False), right_index)
         left_patterns = [chord for chord in chords if chord.edge == previous
                          and left_index <= chord.index < len(ids[previous]) - 1]
         right_patterns = [chord for chord in chords if chord.edge == index
@@ -256,27 +265,29 @@ def _make_corners(data, chords, seams):
     return corners
 
 
-def _share_repaired_endpoint_seams(data, corners, seams):
-    """Join endpoint reservations on a staged source without growing it again.
+def _share_repaired_endpoint_seams(data, corners, seams, *, repaired=True, prefer_inner=()):
+    """Join an INNER and OUTER that consume the same source endpoint.
 
-    A repair can leave an INNER reservation consuming a complete neighboring
-    edge. Its OUTER neighbor's normal projection may then lie beyond that
-    edge's actual front. Clip that projection to the front and let both corners
-    own the same interface, retaining every frozen source segment.
+    Repairs keep the OUTER projection clipped to the actual front. A short
+    arm can instead use the INNER contact so that the projection does not
+    split a tiny interval off the front. Both keep all frozen source nodes.
     """
     tol = data["tol"]
     for edge, first in enumerate(corners):
+        if not repaired and edge not in prefer_inner:
+            continue
         following = corners[(edge + 1) % len(corners)]
         if (first.outgoing_index != following.incoming_index
                 or first.right == following.left
                 or (first.kind == "OUTER") == (following.kind == "OUTER")):
             continue
         before, after = seams.items[first.right], seams.items[following.left]
-        outer = before if first.kind == "OUTER" else after
+        outer, inner = (before, after) if first.kind == "OUTER" else (after, before)
+        contact = inner if edge in prefer_inner else outer
         a, b = data["front"][[edge, (edge + 1) % len(corners)]]
         vector = b - a
-        fraction = float((outer.points[-1] - a) @ vector / (vector @ vector))
-        target = a if fraction <= 0. else b if fraction >= 1. else outer.points[-1]
+        fraction = float((contact.points[-1] - a) @ vector / (vector @ vector))
+        target = a if fraction <= 0. else b if fraction >= 1. else contact.points[-1]
         for seam in (before, after):
             if seam.pattern_ids and not _same(seam.points[-1], target, tol):
                 _fail("a repaired endpoint reservation would move a pattern interface",
@@ -372,8 +383,7 @@ def _validate_sections(sections, seams, data):
         _fail("sections do not cover the requested expansion layer", expected_area=expected, section_area=total)
 
 
-def partition_sections(data, *, repaired_source=False) -> QuadSectionPlan:
-    """Partition normalized prepared geometry without creating or moving nodes."""
+def _section_inputs(data):
     chords, anchors = _admit_patterns(data)
     fixed = data.get("fixed_outer_boundary", False)
     if fixed:
@@ -388,19 +398,83 @@ def partition_sections(data, *, repaired_source=False) -> QuadSectionPlan:
         anchors = np.vstack((anchors, data["join_anchors"]))
     registry = _Seams(data, anchors)
     corners = _make_corners(data, chords, registry)
+    return chords, anchors, registry, corners
+
+
+def partition_sections(data, *, repaired_source=False) -> QuadSectionPlan:
+    """Partition normalized prepared geometry without creating or moving nodes."""
+    chords, anchors, registry, corners = _section_inputs(data)
     if repaired_source:
         _share_repaired_endpoint_seams(data, corners, registry)
-    if not fixed:
-        return _partition_sections(data, chords, anchors, registry, corners)
+    return _partition_layout(data, chords, anchors, registry, corners)
+
+
+def partition_section_candidates(data, *, repaired_source=False):
+    """Yield ordinary geometry followed by local alternatives on the same front."""
+    data.pop("_short_edge_trial_succeeded", None)
+    data.pop("_open_u_edges", None)
+    chords, anchors, registry, corners = _section_inputs(data)
+    data["_section_anchors"] = np.vstack((data["front"], anchors))
+    affected, floors, trials = coupled_reservations(data, corners, registry, chords)
+    if floors:
+        data["_open_u_edges"] = floors
+    if affected and data.get("fixed_outer_boundary"):
+        check_fixed_parity(data)
+    first_error = None
+    yielded = False
+    try:
+        if repaired_source:
+            _share_repaired_endpoint_seams(data, corners, registry)
+        plan = _partition_layout(data, chords, anchors, registry, corners)
+    except QuadLayerError as error:
+        if not affected or error.code not in {"unmeshable_section_layout", "unsupported_pattern_layout"}:
+            raise
+        first_error = error
+    else:
+        yielded = True
+        yield plan, affected
+    for choices, shares, joint in trials:
+        trial = _Seams(data, anchors)
+        try:
+            varied = _make_corners(data, chords, trial, choices)
+            _share_repaired_endpoint_seams(data, varied, trial, repaired=repaired_source, prefer_inner=shares)
+            plan = _partition_layout(data, chords, anchors, trial, varied, joint=joint)
+        except QuadLayerError as error:
+            if error.code not in {"unmeshable_section_layout", "unsupported_pattern_layout"}:
+                raise
+            continue
+        yielded = True
+        plan.diagnostics["shared_short_edges"] = sorted(shares)
+        plan.diagnostics["slot_source_stations"] = [
+            {"source_edge": edge, "source_node": int(data["ids"][edge][i]), "at_end": at_end}
+            for (edge, at_end), i in sorted(choices.items()) if edge in floors]
+        yield plan, affected
+    if not yielded:
+        raise first_error
+
+
+def _partition_layout(data, chords, anchors, registry, corners, *, joint=()):
+    if joint:
+        # Drop the two obsolete floor-facing seams before creating sections
+        # or diagnostics. The U section uses only its two arm interfaces.
+        for edge in joint:
+            corners[edge].right = corners[(edge + 1) % len(corners)].left = -1
+        used = sorted({s for c in corners for s in (c.left, c.right) if s >= 0})
+        remap = {old: new for new, old in enumerate(used)}
+        registry.items = [replace(registry.items[i], id=remap[i]) for i in used]
+        for corner in corners:
+            corner.left, corner.right = remap.get(corner.left, -1), remap.get(corner.right, -1)
+    if not data.get("fixed_outer_boundary", False):
+        return _partition_sections(data, chords, anchors, registry, corners, joint=joint)
     last_error = None
     for attempt, (items, mapped, diagnostics) in enumerate(
-            fixed_corner_layouts(data, chords, registry, corners), 1):
+            fixed_corner_layouts(data, chords, registry, corners, joint=joint), 1):
         trial = _Seams(data, anchors)
         trial.items = items
         for corner in mapped:
             corner.outer = _clean(corner.outer, data["tol"])
         try:
-            plan = _partition_sections(data, chords, anchors, trial, mapped)
+            plan = _partition_sections(data, chords, anchors, trial, mapped, joint=joint)
         except QuadLayerError as error:
             if error.code not in {"unmeshable_section_layout", "unsupported_pattern_layout"}:
                 raise
@@ -417,7 +491,35 @@ def partition_sections(data, *, repaired_source=False) -> QuadSectionPlan:
           corner_search=dict(data["_corner_search_stats"]))
 
 
-def _partition_sections(data, chords, anchors, registry, corners):
+def _slot_faces(chains, outer, left, right, chords, data, registry):
+    """Cut a joint U section along its mandatory source-to-front guide seams."""
+    source = (*chains[0], *(node for chain in chains[1:] for node in chain[1:]))
+    stations = {node: index for index, node in enumerate(source[1:-1], 1)}
+    local = []
+    for chord in chords:
+        node = data["ids"][chord.edge][chord.index]
+        if node in stations:
+            local.append((stations[node], chord))
+    local.sort(key=lambda pair: pair[0])
+    if not local:
+        yield chains, outer, left, right
+        return
+    tol = data["tol"]
+    outer = _with_anchors(outer, np.asarray([c.points[-1] for _, c in local]), tol)
+    begin = front_begin = 0
+    for end, chord in local:
+        matches = np.flatnonzero(np.linalg.norm(outer - chord.points[-1], axis=1) <= tol)
+        if len(matches) != 1 or end <= begin or not front_begin < matches[0] < len(outer) - 1:
+            _fail("a guide cannot split the joint slot into ordered source-to-front faces",
+                  patterns=True, source_edge=chord.edge, pattern_ids=chord.pattern_ids)
+        front_end = int(matches[0])
+        shared = registry.add(chord.points)
+        yield (source[begin:end + 1],), outer[front_begin:front_end + 1], left, shared
+        begin, front_begin, left = end, front_end, shared
+    yield (source[begin:],), outer[front_begin:], left, right
+
+
+def _partition_sections(data, chords, anchors, registry, corners, *, joint=()):
     """Build LINE/dense sections for one complete corner assignment."""
     sections = []
     dense = DenseLinePartition(data, [chord.points[[0, -1]] for chord in chords])
@@ -433,8 +535,18 @@ def _partition_sections(data, chords, anchors, registry, corners):
         sections.append(replace(section, pattern_ids=tuple(sorted(pattern_ids))))
 
     for edge, corner in enumerate(corners):
-        append(corner.kind, corner.source_chains, corner.outer, corner.left, corner.right, corner=edge)
         following = corners[(edge + 1) % len(corners)]
+        if edge in joint:
+            source = (corner.source_chains[0], tuple(map(int, data["ids"][edge])),
+                      following.source_chains[-1])
+            outer = (registry.items[corner.left].points[-1], data["front"][edge],
+                     data["front"][(edge + 1) % len(corners)], registry.items[following.right].points[-1])
+            for chains, boundary, left, right in _slot_faces(
+                    source, outer, corner.left, following.right, chords, data, registry):
+                append("U_SLOT", chains, boundary, left, right, corner=edge)
+            continue
+        if (edge - 1) % len(corners) not in joint:
+            append(corner.kind, corner.source_chains, corner.outer, corner.left, corner.right, corner=edge)
         begin, end = corner.outgoing_index, following.incoming_index
         left, right = corner.right, following.left
         if begin > end:
@@ -488,5 +600,6 @@ def _partition_sections(data, chords, anchors, registry, corners):
                             "section_count": len(sections), "seam_count": len(seams),
                             "pattern_chord_count": len(chords),
                             "fixed_outer_boundary": data.get("fixed_outer_boundary", False),
-                            "corner_mappings": [], **dense.diagnostics()},
+                            "corner_mappings": [], **dense.diagnostics(),
+                            **({"joint_slot_fallback": True} if joint else {})},
                            tolerance=data["tolerance"])

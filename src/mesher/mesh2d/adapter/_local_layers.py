@@ -14,10 +14,11 @@ from ._constrained import build_constrained_region
 from ._contact import FrontChain, RegionGrowth, Side
 from ._contact_bridge import build_contact_patch
 from ._contact_quality import relax_interior
+from ._remaining_grid import align_remaining_grid
 from ._free_faces import (Loop, Face, anchored_loop, attach, faces_from_outlines, free_faces, grid_faces, group_loops,
                           key, pairs, subtract_footprints)
 from ._full_contact import _patch_patterns, measure_runs
-from ._full_geometry import ComplementDomain, section_outline_points, _interface_ids
+from ._full_geometry import ComplementDomain, full_expand_size, section_outline_points, _interface_ids
 from ._full_sources import _repair_reservations, _stage_sources
 from ._growth_space import GrowthSpace
 from ._join_band import BandProjection
@@ -451,10 +452,12 @@ class LocalLayers:
                 "min_scaled_jacobian", 1.), float(jac[selected].min()))
             quality["worst_score"] = max(quality["max_aspect_ratio"], 1 / quality["min_scaled_jacobian"])
 
-    def record_source_repairs(self, staged, closed, prepared, original_loops):
+    def record_source_repairs(self, staged, closed, prepared, original_loops, completed):
         """Charge each accepted slot or corner once, even on a merged source."""
         allocated = set()
-        for loop, data in zip(closed, prepared):
+        for source_index, (loop, data) in enumerate(zip(closed, prepared)):
+            if source_index in completed:
+                continue
             diagnostics = data["_repair_diagnostics"]
             group = members(loop)
             for blocked in diagnostics.get("blocked_repairs", ()):
@@ -493,10 +496,23 @@ class LocalLayers:
         joined_oblique = {i for i, loop in enumerate(closed)
                           if self.oblique and is_joined_loop(loop, self.oblique, self.policy.absolute)}
         outlines = [loop.ids for loop in closed]
+        # A different boundary can trigger the switch to local scheduling.
+        # Keep an already repaired contour for this layer unless a join has
+        # actually changed its edges. A later layer gets a fresh snapshot.
+        completed = {}
+        if self.initial_repairs is not None:
+            for i, loop in enumerate(closed):
+                owners = members(loop)
+                if len(owners) == 1:
+                    repair = self.initial_repairs[owners[0]]
+                    ids = repair.get("prepared_outline", ())
+                    if ids and boundary_key(ids) == boundary_key(loop.ids):
+                        completed[i] = repair
         spaces = dict.fromkeys(range(len(closed)), space)
         features, reservations = _repair_reservations(self.mesh, outlines, [loop.xy for loop in closed],
                                                       spaces, self.size, self.patterns, self.ratio, self.floor, self.policy,
-                                                      joined_oblique=joined_oblique, joined_owners=joined_owners)
+                                                      joined_oblique=joined_oblique, joined_owners=joined_owners,
+                                                      completed=completed)
         # Retry only a source whose own repair cannot be constructed. Trials
         # share the same snapshot so an abandoned mouth never leaks cells.
         skipped, orthogonal = set(), set()
@@ -505,7 +521,8 @@ class LocalLayers:
                 staged, repaired, prepared = _stage_sources(
                     self.mesh, outlines, spaces, features, reservations, self.size, self.patterns,
                     self.ratio, self.floor, self.policy, orthogonal_owners=orthogonal,
-                    skip_repairs=skipped, joined_oblique=joined_oblique, joined_owners=joined_owners)
+                    skip_repairs=skipped | completed.keys(), joined_oblique=joined_oblique,
+                    joined_owners=joined_owners)
             except QuadLayerError as err:
                 owner = err.context.get("boundary_index")
                 if owner is None or owner in skipped or err.code not in {
@@ -520,7 +537,11 @@ class LocalLayers:
             for loop, ids in zip(closed, repaired):
                 if ids != loop.ids:
                     xy = staged.nodes[ids, :2]
-                    labels = label_points((xy + np.roll(xy, -1, axis=0)) / 2, [loop])
+                    edge_keys = [key(a, b) for a, b in pairs(ids)]
+                    new = [i for i, edge in enumerate(edge_keys) if edge not in self.labels]
+                    midpoints = (xy + np.roll(xy, -1, axis=0)) / 2
+                    mouth_labels = dict(zip((edge_keys[i] for i in new), label_points(midpoints[new], [loop])))
+                    labels = [mouth_labels[edge] if edge in mouth_labels else self.labels[edge] for edge in edge_keys]
                     replacements[id(loop)] = Loop(xy, ids, labels)
             trial = Face(replacements.get(id(face.outer), face.outer),
                          [replacements.get(id(h), h) for h in face.holes])
@@ -537,6 +558,8 @@ class LocalLayers:
                 owner = closed_index
                 data = prepared[owner]
                 closed_index += 1
+                if owner in completed:
+                    data["_repair_diagnostics"] = completed[owner]
                 data["source_owner"], data["growth_space"] = i, space
                 data["merged_front"] = len(members(loop)) > 1
                 repair = data["_repair_diagnostics"]
@@ -561,10 +584,14 @@ class LocalLayers:
             if retry - orthogonal:
                 orthogonal.update(retry)
                 continue
-            self.record_source_repairs(staged, closed, prepared, original_loops)
+            self.record_source_repairs(staged, closed, prepared, original_loops, completed)
             self.mesh = staged
-            for loop in replacements.values():
-                self.labels.update((key(a, b), o) for (a, b), o in zip(pairs(loop.ids), loop.owners))
+            for old in closed:
+                if id(old) in replacements:
+                    loop = replacements[id(old)]
+                    for edge in boundary_key(old.ids) - boundary_key(loop.ids):
+                        self.labels.pop(edge)
+                    self.labels.update((key(a, b), o) for (a, b), o in zip(pairs(loop.ids), loop.owners))
             # For a clipped sweep, an unrelated oblique mouth is behind its
             # ordinary, disjoint target. Use that orthogonal front as a barrier.
             projected_trial = project_face(trial, self.oblique, self.policy.absolute)
@@ -584,7 +611,8 @@ class LocalLayers:
             return projected_trial, ordinary, special, sweep_domain, sweep_loops
 
     def plan_options(self):
-        keys = ("min_expand_ratio", "small_element_size", "small_element_group_count",
+        keys = ("min_expand_ratio", "max_transition_count", "min_size_ratio", "max_size_ratio",
+                "small_element_size", "small_element_group_count",
                 "dense_mapping_angle", "dense_min_gap_ratio")
         return {k: self.options[k] for k in keys}
 
@@ -644,7 +672,7 @@ class LocalLayers:
         bounds = np.array([[axis[0] for axis in growth.axes], [axis[-1] for axis in growth.axes]])
         nearby = self.patterns.regional_lines(bounds, self.policy.absolute)
         physical = PatternIndex([line for _, line in _patch_patterns(self.mesh, nearby, self.policy.absolute)])
-        row_guides = cap_row_guides(source, self.layer_trials, self.size)
+        row_guides = cap_row_guides(source, self.layer_trials, self.expand_size)
         construction = PatternIndex([*physical.lines, *row_guides]) if row_guides else physical
         source_nodes = {tuple(p): i for loop in loops for p, i in zip(loop.xy, loop.ids) if i is not None}
         source_edges = {key(tuple(p), tuple(q)) for loop in loops for p, q in fixed_segments(loop)}
@@ -709,7 +737,7 @@ class LocalLayers:
             opts.update(outline_o=target_ids, fixed_outer_boundary=True,
                         _dense_seam_targets=job.dense, _dense_gap_limited=job.limited)
         start = self.mesh.element_count
-        guides = cap_row_guides(job.source, self.layer_trials, self.size)
+        guides = cap_row_guides(job.source, self.layer_trials, self.expand_size)
         if guides and not is_joined_loop(job.source, self.oblique, self.policy.absolute):
             try:
                 result = self.build_layer(self.mesh, job.source.ids, dict(job.prepared, join_row_guides=guides),
@@ -860,9 +888,15 @@ class LocalLayers:
             else:
                 grid = self.build_grid(self.size, region.outer.xy, [h.xy for h in region.holes],
                                        lines, self.policy, self.index, region_index)
-            owners = []
-            for loop, job, ids in zip(region.loops, matched, [grid.outer_outline, *grid.hole_outlines]):
-                owners.append(members(loop if job is None else job.source))
+            owners = [members(loop if job is None else job.source) for loop, job in zip(region.loops, matched)]
+            if region_index not in self.baseline_regions:
+                boundaries = contours if fixed else [loop.xy for loop in region.loops]
+                aligned = align_remaining_grid(grid, boundaries, lines, self.size, self.policy.absolute,
+                                               frozen=fixed)
+                if aligned is not grid:
+                    self.aligned_regions[region_index] = set(chain.from_iterable(owners))
+                    grid = aligned
+            for job, ids in zip(matched, [grid.outer_outline, *grid.hole_outlines]):
                 if job is None:
                     interfaces.add(grid.mesh.nodes[ids, :2])
                 else:
@@ -894,6 +928,7 @@ class LocalLayers:
 
     def layer(self, size, previous, index, final, *, next_size=None):
         self.index, self.size = index, size
+        self.expand_size = full_expand_size(size)
         self.records = [dict(element_size=size, min_expand_ratio=self.floor, added_elements=0,
                              line_policy_active=False, slot_repairs=[],
                              corner_repairs=[], repair_added_nodes=0, repair_added_elements=0)
@@ -901,7 +936,6 @@ class LocalLayers:
         if self.initial_repairs is not None:
             for record, repair in zip(self.records, self.initial_repairs):
                 self.add_repairs(record, repair)
-            self.initial_repairs = None
         self.pending_points, self.point_bands, self.sector_fronts = {}, {}, []
         if self.point_nodes:
             self.resolve_point_sectors()
@@ -1020,4 +1054,5 @@ class LocalLayers:
             for grid, interfaces in grids:
                 self.mesh, _ = attach(self.mesh, grid, anchors | interfaces.node_ids,
                                       rounding_scale=self.size if point_owners or self.point_bands else None)
+        self.initial_repairs = None
         return chains, self.records

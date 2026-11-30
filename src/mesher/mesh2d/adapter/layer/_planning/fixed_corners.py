@@ -29,7 +29,7 @@ def _nearest_first(points, source, data):
     return result
 
 
-def fixed_corner_layouts(data, chords, registry, corners):
+def fixed_corner_layouts(data, chords, registry, corners, *, joint=()):
     """Yield admissible assignments without changing boundary geometry.
 
     Only free OUTER contacts move. INNER reservations, repaired shared seams,
@@ -66,24 +66,29 @@ def fixed_corner_layouts(data, chords, registry, corners):
     known = {seam.id: seam.points[-1] for seam in registry.items if seam.id not in variable_ids}
     immutable = [seam.points[[0, -1]] for seam in registry.items if seam.id not in variable_ids]
     immutable.extend(chord.points[[0, -1]] for chord in chords)
-    contacts = []
+    constraints = []
     for edge, corner in enumerate(corners):
+        if edge in joint:
+            continue
         following = corners[(edge + 1) % len(corners)]
         if corner.outgoing_index > following.incoming_index:
             raise QuadLayerError("neighboring corner reservations overlap",
                                  code="unmeshable_section_layout", stage="section_partition",
                                  source_edge=edge, reason="corner_reservations_meet")
-        contacts.append(sorted(
+        if (corner.outgoing_index == following.incoming_index
+                and corner.right != following.left):
+            # Moving target contacts cannot merge two distinct source seams.
+            raise QuadLayerError("touching source reservations leave a wedge between different interfaces",
+                                 code="unmeshable_section_layout", stage="section_partition",
+                                 source_edge=edge, reason="corner_reservations_meet")
+        entries = sorted(
             [(corner.outgoing_index, corner.right, None),
              (following.incoming_index, following.left, None)]
             + [(chord.index, None, chord.points[-1]) for chord in chords if chord.edge == edge],
-            key=lambda item: item[0]))
+            key=lambda item: item[0])
+        constraints.extend((edge, first, second) for first, second in zip(entries, entries[1:]))
 
     positions = {item[0]: i for i, item in enumerate(variables)}
-    constraints = []
-    for edge, entries in enumerate(contacts):
-        for first, second in zip(entries, entries[1:]):
-            constraints.append((edge, first, second))
 
     def values(entry, domains):
         _, seam, point = entry

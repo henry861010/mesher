@@ -57,7 +57,7 @@ class GrowthSpaceTests(unittest.TestCase):
             mesh = _cell_mesh(_block(), 1.)
             result = generate_full_adaptive_mesh(mesh, [1], outer_outline=_rectangle(-5, -5, 10, 10),
                                                  **options)
-            self.assertEqual(mesh.nodes[result.layer_outlines[0][0], 1].max(), expected)
+            self.assertEqual(mesh.nodes[result.layer_outlines[0][0], 1].max(), 4.25 if floor is None else 4.75)
 
         # The guide touches the projection at y=2, exactly along the top of
         # another seed. A small step above it would see free space.
@@ -78,5 +78,5 @@ class GrowthSpaceTests(unittest.TestCase):
                                                  pattern_lines=patterns, min_expand_ratio=.5)
             points = mesh.nodes[result.layer_outlines[0][0], :2]
             facing.append(set(map(tuple, points)))
-            self.assertEqual(points[:, 0].max(), 6.5)
+            self.assertEqual(points[:, 0].max(), 5.5)
         self.assertEqual(facing[0], facing[1])

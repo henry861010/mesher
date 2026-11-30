@@ -29,7 +29,7 @@ class ContactSearchTests(unittest.TestCase):
 
         cells = set.union(*(_block(x, 0) for x in (0, 6, 12, 32, 42)))
         with patch.object(_join_search.ContactSearch, 'witnesses', measure):
-            result = generate_full_adaptive_mesh(_cell_mesh(cells, spacing=1.), [1.],
+            result = generate_full_adaptive_mesh(_cell_mesh(cells, spacing=1.), [2.],
                                                  outer_outline=_rectangle(-4., -4., 50., 12.))
         merges = [event for event in result.diagnostics['contact_events'] if event['kind'] == 'region_merge']
         self.assertEqual(len(merges), 2)
@@ -48,7 +48,7 @@ class ContactSearchTests(unittest.TestCase):
         def witnesses(search, sources):
             domain = ComplementDomain(None, _rectangle(-4, -4, 40, 8), tuple(range(len(sources))),
                                       [loop.xy for loop in sources])
-            return search.witnesses(sources, GrowthSpace(domain, policy), 1., patterns, 1.5, 0., policy)
+            return search.witnesses(sources, GrowthSpace(domain, policy), 2., patterns, 1.5, 0., policy)
 
         search = _join_search.ContactSearch(dict(recomputed_fronts=0, candidate_pairs=0, candidate_layouts=0))
         search.begin(0)
@@ -91,7 +91,7 @@ class ContactSearchTests(unittest.TestCase):
         remote = _block(32, 0) | _block(42, 0)
         stats = []
         for cells in (pair, pair | remote, remote):
-            result = generate_full_adaptive_mesh(_cell_mesh(cells, spacing=1.), [1.], outer_outline=outer)
+            result = generate_full_adaptive_mesh(_cell_mesh(cells, spacing=1.), [2.], outer_outline=outer)
             stats.append(result.diagnostics['join_planning'])
         for metric in ('candidate_pairs', 'candidate_layouts', 'patch_trials'):
             self.assertGreater(stats[0][metric], 0)

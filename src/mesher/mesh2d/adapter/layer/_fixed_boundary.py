@@ -28,15 +28,20 @@ def _cyclic_order(points, target, tol, *, stage):
     return order
 
 
-def prepare_fixed_boundary(plan, data):
-    """Freeze the supplied world coordinates after checking section endpoints."""
-    anchors, tol = data["outline_anchors"], data["tol"]
+def check_fixed_parity(data):
+    """An annulus of quads has an even total number of boundary segments."""
+    anchors = data["outline_anchors"]
     source_count = len(data["frozen"])
     if source_count % 2 != len(anchors) % 2:
         _failure("source and fixed target boundaries must have matching parity",
                  "fixed_boundary_plan", source_nodes=source_count,
                  target_nodes=len(anchors))
 
+
+def prepare_fixed_boundary(plan, data):
+    """Freeze the supplied world coordinates after checking section endpoints."""
+    anchors, tol = data["outline_anchors"], data["tol"]
+    check_fixed_parity(data)
     world = data["_source_mesh"].nodes[data["outline_anchor_ids"], :2].copy()
 
     # Corner/dense mapping must consume existing contacts, and patterns must

@@ -89,7 +89,7 @@ class JoinLookaheadTests(unittest.TestCase):
         failure = QuadLayerError("reject the predicted cavity", code="topology_change")
         with patch.object(_local_layers, "faces_from_outlines", side_effect=failure) as validate:
             with patch.object(PatchAttachment, "commit") as assemble, self.assertRaises(QuadLayerError) as caught:
-                generate_full_adaptive_mesh(mesh, [1.], outer_outline=box(-6., -6., 8., 9.),
+                generate_full_adaptive_mesh(mesh, [2.], outer_outline=box(-6., -6., 8., 9.),
                                             fixed_node_ids=range(mesh.node_count))
         self.assertEqual(caught.exception.code, "unmeshable_contact")
         self.assertGreater(validate.call_count, 1)
@@ -101,7 +101,7 @@ class JoinLookaheadTests(unittest.TestCase):
         hole, island = box(0, 0, 12, 12)[::-1], box(2, 3, 6, 6)
         domain = ComplementDomain(0, hole, (1,), [island])
         sides = [*front_sides(hole, [0]*4), *front_sides(island, [1]*4)]
-        points = contact_anchors(domain, sides, 1., PatternIndex.of(()), 1.5, 0.,
+        points = contact_anchors(domain, sides, 2., PatternIndex.of(()), 1.5, 0.,
                                  GeometryTolerance(absolute=1e-6))
         self.assertEqual(points, {0: [(0., 3.), (0., 6.)]})
 
@@ -119,33 +119,33 @@ class JoinLookaheadTests(unittest.TestCase):
         ):
             with self.subTest(blocker=blocker, size=size):
                 domain = ComplementDomain(None, box(-5, -5, 8, 8)[::-1], (), [left, right, *blocker])
-                result = contact_anchors(domain, sides, size, guides, 1.5, 0., policy)
+                result = contact_anchors(domain, sides, 2 * size, guides, 1.5, 0., policy)
                 self.assertEqual(result, expected)
 
     def test_rectangle_uses_the_previous_layer_samples_including_wall_clipping(self):
-        for wall in (-6., -.4):
-            for gap, expected in ((3.1, True), (3.3, False)):
+        for wall in (-6., -.125):
+            for gap, expected in ((1.375, True), (1.625, False)):
                 with self.subTest(wall=wall, gap=gap):
-                    mesh = EditorMesh2D.merge(block(0., 0., 2, 5), block(2+gap, 1.4, 2, 3))
-                    result = generate_full_adaptive_mesh(mesh, [.6, 1.], outer_outline=box(wall, -6, 12, 12),
+                    mesh = EditorMesh2D.merge(block(0., 0., 2, 4), block(2+gap, 1.5, 2, 2))
+                    result = generate_full_adaptive_mesh(mesh, [.5, 1.], outer_outline=box(wall, -6, 12, 12),
                                                          fixed_node_ids=range(mesh.node_count))
                     joins = [e for e in result.diagnostics['contact_events'] if e['kind'] == 'region_merge']
                     predicted = [p for r in result.diagnostics['layers'][0]
                                  for p in r.get('join_reserved_points', ())]
                     self.assertEqual(len(joins), int(expected))
                     if expected:
-                        np.testing.assert_allclose(predicted, [[2.6, .8], [2.6, 5.]])
+                        np.testing.assert_allclose(predicted, [[2.25, 1.25], [2.25, 3.75]])
                         for point in predicted:
                             self.assertTrue(np.any(np.linalg.norm(mesh.nodes[:, :2]-point, axis=1) < 1e-12))
                         self.assertEqual(joins[0]['shape'], 'rectangle')
                         self.assertEqual(joins[0]['layer_index'], 1)
-                        self.assertAlmostEqual(joins[0]['repair_area'], (gap - 1.2) * 4.2)
+                        self.assertAlmostEqual(joins[0]['repair_area'], (gap - .5) * 2.5)
                     else:
                         self.assertEqual(predicted, [])
 
     def test_oblique_join_continues_to_an_ordinary_or_clipped_global_interface(self):
         for wall in (-6., -1.5):
-            for sizes in ([1.], [1., 1.2]):
+            for sizes in ([2.], [2., 2.4]):
                 with self.subTest(wall=wall, sizes=sizes):
                     mesh = EditorMesh2D.merge(block(-1., 0., 1, 3), block(2., .3, 1, 3))
                     original = mesh.nodes.copy()
@@ -162,7 +162,7 @@ class JoinLookaheadTests(unittest.TestCase):
     def test_a_merged_front_reserves_only_at_the_step_before_its_next_join(self):
         first_pair = EditorMesh2D.merge(block(0, 0, 2, 5), block(3, 0, 2, 5))
         mesh = EditorMesh2D.merge(first_pair, block(8, 1.4, 2, 3))
-        result = generate_full_adaptive_mesh(mesh, [.5, .6, 1.], outer_outline=box(-6, -6, 16, 12))
+        result = generate_full_adaptive_mesh(mesh, [1., 1.2, 2.], outer_outline=box(-6, -6, 16, 12))
         joins = [e for e in result.diagnostics['contact_events'] if e['kind'] == 'region_merge']
         self.assertEqual([(e['layer_index'], e['shape']) for e in joins], [(0, 'rectangle'), (2, 'rectangle')])
         self.assertEqual(sorted(map(len, joins[1]['source_groups'])), [1, 2])

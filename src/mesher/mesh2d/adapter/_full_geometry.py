@@ -36,6 +36,11 @@ class ComplementDomain:
     holes: list[np.ndarray]
 
 
+def full_expand_size(element_size: float) -> float:
+    """Baseline normal advance of one full-adapter layer, in world units."""
+    return 0.5 * element_size
+
+
 def section_outline_points(plan) -> np.ndarray:
     """Collect the complete planned front, including all section seam anchors."""
     if plan.front_anchors is not None:

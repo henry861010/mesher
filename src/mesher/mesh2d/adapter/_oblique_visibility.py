@@ -4,6 +4,7 @@ from __future__ import annotations
 import numpy as np
 
 from ._contact import Side, _advance
+from ._full_geometry import full_expand_size
 from .layer._geometry import BoxIndex, point_location, segment_contacts
 
 
@@ -24,7 +25,7 @@ def _limit(side, foot, sweep, axis, sign, settings):
     """Restore reach at the true support, including any visible guide-driven restart."""
     size, patterns, ratio, floor, policy, space, cache = settings
     if not len(patterns):
-        return foot[axis] + sign*size
+        return foot[axis] + sign*full_expand_size(size)
     source = side.start[axis]
     if foot[axis] == source:
         return sweep.bounds[axis + (2 if sign > 0 else 0)]
@@ -126,6 +127,7 @@ def _samples(low, high, edges, tol, stations):
 def _guide_stations(side, pieces, size, patterns, ratio, floor, tol):
     """A guide becomes eligible where its distance to the sloping support crosses a threshold."""
     axis, normal = side.axis, 1-side.axis
+    reach = full_expand_size(size) * ratio
     stations = []
     for a, b in pieces:
         delta = b-a
@@ -133,16 +135,16 @@ def _guide_stations(side, pieces, size, patterns, ratio, floor, tol):
             continue
         lower, upper = np.minimum(a,b), np.maximum(a,b)
         if side.normal > 0:
-            upper[normal] += size*ratio
+            upper[normal] += reach
         else:
-            lower[normal] -= size*ratio
+            lower[normal] -= reach
         for i in patterns.query(lower, upper, tol):
             if patterns.axes[i] != axis:
                 continue
             line = patterns.lines[i]
             stations.extend(line[:, axis])
             support = .5*line[0, normal] + .5*line[1, normal]
-            for distance in (0., size*ratio, size*floor):
+            for distance in (0., reach, size*floor):
                 t = (support - side.normal*distance - a[normal])/delta[normal]
                 if 0 < t < 1:
                     stations.append(a[axis] + t*delta[axis])
@@ -177,7 +179,7 @@ def physical_witnesses(events, real, proxies, face, size, patterns, ratio, floor
             for sweep in (s, t):
                 side = sweep.side
                 shift = np.zeros(2)
-                shift[1-side.axis] = side.normal*size
+                shift[1-side.axis] = side.normal*full_expand_size(size)
                 samples.append(np.asarray(sources[side]) + shift)
                 if len(patterns):
                     stations[side.axis].extend(_guide_stations(side, sources[side], size, patterns,

@@ -206,7 +206,7 @@ class PublicIntegrationTests(unittest.TestCase):
             mesh.nodes[[1]],
         )
 
-    def test_view_mesh_shows_signed_offset_between_snapped_nodes(self):
+    def test_view_mesh_shows_coordinates_and_signed_offsets_for_snapped_nodes(self):
         mesh = Mesh2D([[0, 0], [3, 4], [0, 4]], [[0, 1, 2, 2]])
         plotter = MagicMock()
         plotter.renderer.IsInViewport.return_value = True
@@ -236,7 +236,8 @@ class PublicIntegrationTests(unittest.TestCase):
         click((113, 100))
         annotation.set_text.assert_not_called()
         click((112, 100))
-        annotation.set_text.assert_called_with("lower_right", "Click near the second node")
+        second_prompt = "Click the same node for coordinates or another node for offset"
+        annotation.set_text.assert_called_with("lower_right", second_prompt)
         markers = plotter.add_points.call_args.args[0]
         np.testing.assert_array_equal(markers.points, mesh.nodes[[0, 0]])
 
@@ -256,11 +257,11 @@ class PublicIntegrationTests(unittest.TestCase):
         self.assertEqual(annotation.set_text.call_count, 2)
         np.testing.assert_array_equal(markers.points, mesh.nodes[[0, 1]])
 
-        click((122, 105))
-        annotation.set_text.assert_called_with("lower_right", "Click near the second node")
-        np.testing.assert_array_equal(markers.points, mesh.nodes[[0, 0]])
-        click((122, 105))
-        annotation.set_text.assert_called_with("lower_right", "Offset (dx, dy): (0, 0)")
+        click((155, 145))
+        annotation.set_text.assert_called_with("lower_right", second_prompt)
+        click((158, 143))
+        annotation.set_text.assert_called_with("lower_right", "Coordinates (x, y): (3, 4)")
+        np.testing.assert_array_equal(markers.points, mesh.nodes[[1, 1]])
 
         click((155, 145))
         click((122, 105))

@@ -172,6 +172,9 @@ def fill_sections(nodes, plan, data, *, element_offset=0):
     candidates = []
     line_stats = {}
     limit_errors = []
+    # One selection can try several reservations on the same frozen layer.
+    # Keep the unchanged sections' seam-state options for the cyclic solver.
+    option_cache = data.get("_section_option_cache")
     for section in plan.sections:
         source_chains = tuple(nodes[np.asarray(chain, dtype=int)] for chain in section.source_chains)
         outer = _xyz(section.outer_boundary)
@@ -186,6 +189,20 @@ def fill_sections(nodes, plan, data, *, element_offset=0):
             line_stats[section.id] = {"line_planner": "projection", "unit_trial_count": 0,
                                       "local_repair_count": 0, "outer_count_attempts": 0,
                                       "direct_quad_count": 0}
+        if option_cache is not None:
+            left_states = states[section.left_seam]
+            right_states = states[section.right_seam]
+            cache_key = (section.kind, section.corner, section.source_chains, outer.tobytes(),
+                         tuple(s.tobytes() for s in left_states.values()),
+                         tuple(s.tobytes() for s in right_states.values()),
+                         section.id in dense_section_ids, section.kind == "LINE" and widened,
+                         section.left_seam in dense_seams or section.right_seam in dense_seams)
+            if cache_key in option_cache:
+                options, stats = option_cache[cache_key]
+                if stats is not None:
+                    line_stats[section.id] = stats
+                candidates.append(options)
+                continue
         for left_count, left in states[section.left_seam].items():
             for right_count, right in states[section.right_seam].items():
                 attempt_stats = {}
@@ -249,9 +266,14 @@ def fill_sections(nodes, plan, data, *, element_offset=0):
                                  pattern_ids=section.pattern_ids, causes=sorted(set(rejected)),
                                  **line_stats.get(section.id, {}))
         candidates.append(options)
+        if option_cache is not None and not section_limit_errors:
+            option_cache[cache_key] = options, line_stats.get(section.id)
         limit_errors.extend(section_limit_errors)
     try:
-        selected = solve_section_ring(plan.sections, states, candidates)
+        eligible = candidates.copy()
+        for i, pair in data.get("_frozen_seam_pairs", {}).items():
+            eligible[i] = {pair: candidates[i][pair]} if pair in candidates[i] else {}
+        selected = solve_section_ring(plan.sections, states, eligible)
     except QuadLayerError as error:
         if error.code == "unmeshable_seam_assignment" and limit_errors:
             raise limit_errors[0]

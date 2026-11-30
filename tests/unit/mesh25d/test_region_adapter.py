@@ -203,7 +203,7 @@ class RegionAdapterTests(unittest.TestCase):
 
     def test_planar_completion_uses_the_shared_corner_for_diagonal_regions(self):
         bounds = (-5, -5, 12, 12)
-        plan = _plan([_box((0, 0, 2, 2), .5), _box((4, 4, 6, 6), .5)], size=1, bounds=bounds)
+        plan = _plan([_box((0, 0, 2, 2), .5), _box((4, 4, 6, 6), .5)], size=2, bounds=bounds)
         completions = []
 
         def complete(*args, **kwargs):

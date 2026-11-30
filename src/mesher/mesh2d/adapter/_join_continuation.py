@@ -125,12 +125,12 @@ def validate_join_continuation(local, faces, outline_sets, sloping):
                 sign = np.sign(guide[1,tang] - guide[0,tang]) * (1 if tang == 0 else -1)
                 extreme = max(sign * source[:,normal]) * sign
                 guide[:,normal] = extreme
-                spans = space.intervals(*guide, sign, local.patterns, reach=local.size*local.ratio)
+                spans = space.intervals(*guide, sign, local.patterns, reach=local.expand_size*local.ratio)
                 clearance = min((s.clearance for s in spans), default=0.)
                 # The adjoining strip has room for a row at its local tangential
                 # pitch. Long sweeps may have several such rows.
                 pitch = abs(guide[1,tang] - guide[0,tang])
-                depth = min(local.size, clearance, pitch)
+                depth = min(local.expand_size, clearance, pitch)
                 if depth <= tol:
                     raise QuadLayerError("oblique join has no room for its next row",
                                          code="unmeshable_contact", stage="join_continuation")

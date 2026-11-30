@@ -20,6 +20,7 @@ from mesher.mesh2d.editor import EditorMesh2D
 JSON_PATH = Path(__file__).parent / "data" / "package_footprint2.json"
 IMPRINT_TAG = "mesh_snap"  # "pattern_cut" uses the original adapter cuts.
 GLOBAL_ELEMENT_SIZE = 1000
+FIRST_LAYER_EXPAND_RATIO = 0.4
 FOCUS_ELEMENT_SIZE = 5
 ADAPTER_KOZ_SIZE = 1000
 COW_CUTOUT_MARGIN = 2000
@@ -240,7 +241,7 @@ def merge_by_adapter(cow_mesh: Mesh2D, non_cow_mesh: Mesh2D) -> Mesh2D:
         mesh=working,
         outline_i=cow_boundary,
         element_size=0.8 * GLOBAL_ELEMENT_SIZE,
-        expand_size=0.4 * GLOBAL_ELEMENT_SIZE,
+        expand_size=FIRST_LAYER_EXPAND_RATIO * GLOBAL_ELEMENT_SIZE,
         small_element_size=50,
         small_element_group_count=0,
         max_transition_count=10,

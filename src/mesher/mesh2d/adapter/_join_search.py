@@ -4,6 +4,7 @@ from dataclasses import replace
 import numpy as np
 
 from ._contact import Side, _advance, sweep_roundoff
+from ._full_geometry import full_expand_size
 from .layer._geometry import BoxIndex, point_location
 
 
@@ -93,7 +94,7 @@ class ContactSearch:
                 sides = [Side(tuple(r.points[0]), tuple(r.points[-1]), 0) for r in runs(loop)]
                 fresh, _ = _advance(sides, size, patterns, ratio, floor, policy, space, None)
                 self.sweeps[key] = fresh
-                margin = size * ratio
+                margin = full_expand_size(size) * ratio
                 if fresh:
                     bounds = np.asarray([s.bounds for s in fresh])
                     self.windows[key] = bounds[:, :2].min(axis=0)-margin, bounds[:, 2:].max(axis=0)+margin

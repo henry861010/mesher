@@ -6,7 +6,7 @@ import numpy as np
 
 from ..generators._canonical import canonical_geometry
 from ..model import Mesh2D
-from ._full_geometry import complement_domains, validate_fronts
+from ._full_geometry import complement_domains, full_expand_size, validate_fronts
 from ._growth_space import GrowthSpace
 from .layer._pattern_index import PatternIndex
 from .layer._geometry import BoxIndex
@@ -30,7 +30,7 @@ class LayerSources:
 
 
 def _repair_reservations(working, outlines, loops, spaces, size, patterns, ratio, floor, policy,
-                         *, joined_oblique=(), joined_owners=()):
+                         *, joined_oblique=(), joined_owners=(), completed=()):
     """Reserve competing repair proposals before any owner can consume a gap."""
     # Slot mouths and stair caps stay inside their owner's bounding box.
     # Disjoint owners need no second candidate-discovery pass.
@@ -43,9 +43,10 @@ def _repair_reservations(working, outlines, loops, spaces, size, patterns, ratio
     features, footprints = [], []
     for owner, outline in enumerate(outlines):
         original, polygons = (None, [])
-        if neighbours[owner] and owner not in joined_oblique:
+        if neighbours[owner] and owner not in joined_oblique and owner not in completed:
             original, polygons = _repair_proposals(working, outline, size, patterns, ratio, policy,
-                                                   floor, spaces[owner], owner, geometric_order=owner in joined_owners)
+                                                   floor, spaces[owner], owner, expand_size=full_expand_size(size),
+                                                   geometric_order=owner in joined_owners)
         features.append(original)
         footprints.append(polygons)
     reservations = [[(j, polygon) for j in nearby for polygon in footprints[j]] for nearby in neighbours]
@@ -72,7 +73,8 @@ def _stage_sources(working, outlines, spaces, features, reservations, size, patt
     for owner, outline in enumerate(outlines):
         try:
             data, _, source = _prepare_layer_source(
-                working, outline, size, patterns, ratio, policy, min_expand_ratio=floor,
+                working, outline, size, patterns, ratio, policy,
+                min_expand_ratio=floor, expand_size=full_expand_size(size),
                 max_added_elements=1_000_000, free_space=spaces[owner], source_owner=owner,
                 repair_slots=owner not in skip_repairs and owner not in joined_oblique, geometric_order=owner in joined_owners,
                 repair_features=features[owner], reserved_repairs=reservations[owner], defer_blocked=True,

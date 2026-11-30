@@ -12,11 +12,33 @@ from mesher.mesh2d.editor import EditorMesh2D
 from tests.unit.mesh2d import test_extend_quad_layer as layer_checks
 from tests.unit.mesh2d.test_extend_quad_layer import _target_ids
 from tests.unit.mesh2d.test_corner_repair import _step
-from tests.unit.mesh2d.test_slot_repair import _c_slot
+from tests.unit.mesh2d.test_slot_repair import _blocks, _c_slot
 
 
 def _target():
     return np.array([[-.7, -.4], [-.7, 3.8], [4.9, 3.8], [4.9, -.4]])
+
+
+def _mixed_recess_target(kind, *, blocker=False):
+    def grid(lo, hi):
+        return np.arange(lo, hi + .125, .25)
+    xmax = 5 if kind == "slot" else 3.5
+    blocks = [(grid(0, xmax), grid(-1, 0)), (grid(0, 1), grid(0, 2)),
+              (grid(2, 3), grid(0, 2))]
+    if kind == "slot":
+        blocks.append((grid(4, 5), grid(0, 2)))
+    if blocker:
+        blocks.append(([1.25, 1.5], [.5, .75]))
+    mesh, outline = _blocks(blocks)
+    # Both features close at the automatic reach .6. Only the left U is
+    # filled: the supplied right-hand recess starts *above* the old lips.
+    target = [(-.5, -1.5), (-.5, 2.5), (3.25, 2.5), (3.25, 2.25)]
+    if kind == "slot":
+        target.extend([(3.75, 2.25), (3.75, 2.5), (5.5, 2.5)])
+    else:
+        target.append((4., 2.25))
+    target.append((xmax + .5, -1.5))
+    return mesh, outline, _target_ids(mesh, target)
 
 
 class OutlineTargetTests(unittest.TestCase):
@@ -240,6 +262,33 @@ class OutlineTargetTests(unittest.TestCase):
                 with self.assertRaises(QuadLayerError):
                     operation(mesh, outline, .75, outline_o=ids)
                 self.assert_unchanged(mesh, snapshot)
+
+    def test_one_target_keeps_one_recess_and_closes_another(self):
+        for kind in ("slot", "corner"):
+            with self.subTest(retained=kind):
+                mesh, outline, ids = _mixed_recess_target(kind)
+                before = self._snapshot(mesh)
+                options = dict(expand_size=.6, outline_o=ids)
+                plan = plan_quad_sections(mesh, outline, 1.2, **options)
+                self.assert_unchanged(mesh, before)
+                result = generate_layer_adaptive_mesh(mesh, outline, 1.2, **options)
+                for info in (plan.diagnostics, result.diagnostics):
+                    self.assertEqual(len(info["slot_repairs"]), 1)
+                    self.assertEqual(info["corner_repairs"], [])
+                    polygon = np.asarray(info["slot_repairs"][0]["polygon"])
+                    np.testing.assert_allclose(polygon.min(axis=0), [1., 0.])
+                    np.testing.assert_allclose(polygon.max(axis=0), [2., 2.])
+                self.assert_target(mesh, result, ids)
+
+    def test_mixed_target_does_not_hide_a_blocked_repair(self):
+        mesh, outline, ids = _mixed_recess_target("slot", blocker=True)
+        snapshot = self._snapshot(mesh)
+        for operation in (plan_quad_sections, generate_layer_adaptive_mesh):
+            with self.assertRaises(QuadLayerError) as caught:
+                operation(mesh, outline, 1.2, expand_size=.6, outline_o=ids)
+            self.assertEqual(caught.exception.context["reason"], "blocked_repair")
+            self.assertEqual(caught.exception.context["blocker"]["kind"], "seed")
+            self.assert_unchanged(mesh, snapshot)
 
     def test_misaligned_slot_target_matches_six_prepared_edges(self):
         mesh, outline = _c_slot(2.25)

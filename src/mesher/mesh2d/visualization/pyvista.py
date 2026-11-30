@@ -148,15 +148,15 @@ def _build_reference_segments(
 
 
 def _enable_node_measurement(plotter, nodes):
-    """Show the XY offset between nodes selected with left clicks."""
+    """Show node coordinates or the signed XY offset between two nodes."""
     position = "lower_right"
     first_prompt = "Click near the first node"
-    second_prompt = "Click near the second node"
+    second_prompt = "Click the same node for coordinates or another node for offset"
     annotation = plotter.add_text(first_prompt, position=position, font_size=12)
     renderer = plotter.renderer
     interactor = plotter.iren
     press_position = None
-    first_node = None
+    first_index = None
     markers = None
 
     def on_press(_caller, _event):
@@ -171,7 +171,7 @@ def _enable_node_measurement(plotter, nodes):
                 press_position = None
 
     def on_release(caller, event):
-        nonlocal press_position, first_node, markers
+        nonlocal press_position, first_index, markers
         on_move(caller, event)
         if press_position is None:
             return
@@ -198,15 +198,20 @@ def _enable_node_measurement(plotter, nodes):
             return
 
         node = nodes[nearest]
-        if first_node is None:
-            first_node = node
+        if first_index is None:
+            first_index = nearest
             endpoints = (node, node)
             label = second_prompt
         else:
+            first_node = nodes[first_index]
             endpoints = (first_node, node)
-            dx, dy = node[:2] - first_node[:2]
-            label = f"Offset (dx, dy): ({dx:.6g}, {dy:.6g})"
-            first_node = None
+            if nearest == first_index:
+                x, y = node[:2]
+                label = f"Coordinates (x, y): ({x:.6g}, {y:.6g})"
+            else:
+                dx, dy = node[:2] - first_node[:2]
+                label = f"Offset (dx, dy): ({dx:.6g}, {dy:.6g})"
+            first_index = None
 
         if markers is None:
             markers = pv.PolyData(np.asarray(endpoints))
@@ -242,11 +247,12 @@ def view_mesh(
     *,
     die_boxes=None,
 ):
-    """Display a mesh with highlighted elements, nodes, and an XY offset readout.
+    """Display a mesh with highlighted elements, nodes, and XY measurements.
 
     Left-click near two nodes to measure the signed XY offset from the first
-    to the second in mesh coordinate units. The next successful click starts
-    a new measurement. Drag to pan.
+    to the second in mesh coordinate units. Select the same node twice to
+    see its XY coordinates. The next successful click starts a new measurement.
+    Drag to pan.
 
     Parameters
     ----------

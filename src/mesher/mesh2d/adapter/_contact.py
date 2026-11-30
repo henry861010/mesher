@@ -12,6 +12,7 @@ from itertools import groupby
 
 import numpy as np
 
+from ._full_geometry import full_expand_size
 from ._growth_space import GrowthSpace
 from .layer._geometry import BoxIndex, cross
 from .layer._pattern_index import PatternFrame, PatternIndex
@@ -106,7 +107,8 @@ def _visible_sides(sides, space, patterns, occupied, reach, skip):
 
 
 def _advance(sides, size, patterns, ratio, floor, policy, space, occupied):
-    sides, visible_ids = _visible_sides(sides, space, patterns, occupied, size * ratio, size * floor)
+    expand_size = full_expand_size(size)
+    sides, visible_ids = _visible_sides(sides, space, patterns, occupied, expand_size * ratio, size * floor)
     if not sides:
         return [], []
     chains = np.asarray([(s.start, s.end) for s in sides])
@@ -116,7 +118,7 @@ def _advance(sides, size, patterns, ratio, floor, policy, space, occupied):
     normals = np.column_stack((-directions[:, 1], directions[:, 0]))
     data = dict(chains=(chains - origin) / scale, normals=normals, directions=directions,
                 visible_pattern_ids=visible_ids,
-                h=size / scale, world_h=size, expand_h=size / scale, world_expand_h=size,
+                h=size / scale, world_h=size, expand_h=expand_size / scale, world_expand_h=expand_size,
                 scale=scale, world_patterns=patterns.lines, ratio=ratio, min_expand_ratio=floor,
                 world_source_supports=(chains[:, 0] * normals).sum(axis=1),
                 pattern_records=PatternFrame(patterns, origin, scale, policy.normalized(scale)),

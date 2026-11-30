@@ -250,9 +250,6 @@ class SlotRepairTests(unittest.TestCase):
             ([[[1., 1.5], [2., 1.5]]], 'unsupported_pattern_layout'),
             ([[[1., 1.5], [3.5, 1.5]], [[2., 1.], [2., 2.]]], 'unsupported_pattern_layout'),
             ([[[1., 1.5], [3.5, 1.5]], [[2., 1.], [2., 1.5]]], 'unsupported_pattern_layout'),
-            ([[[1.5, 1.25], [2., 1.25]], [[2., 1.25], [2., 1.75]],
-              [[2., 1.75], [1.5, 1.75]], [[1.5, 1.75], [1.5, 1.25]]],
-             None),
         )
         for patterns, code in cases:
             with self.subTest(patterns=patterns):
@@ -260,9 +257,25 @@ class SlotRepairTests(unittest.TestCase):
                 snapshot = self._snapshot(mesh)
                 with self.assertRaises(QuadLayerError) as caught:
                     generate_layer_adaptive_mesh(mesh, outline, .5, pattern_lines=patterns)
-                if code is not None:
-                    self.assertEqual(caught.exception.code, code)
+                self.assertEqual(caught.exception.code, code)
                 self.assert_unchanged(mesh, snapshot)
+
+    def test_guide_loop_can_leave_a_positive_slot_open(self):
+        # Three sides of this loop become front edges. The fourth side crosses
+        # the remaining free channel and must not be swallowed by a repair.
+        mesh, outline = _c_slot()
+        corners = np.array([[1.5, 1.25], [2., 1.25], [2., 1.75], [1.5, 1.75]])
+        guides = np.stack((corners, np.roll(corners, -1, axis=0)), axis=1)
+        nodes, cells = mesh.nodes.copy(), mesh.elements.copy()
+        result = generate_layer_adaptive_mesh(mesh, outline, .5, pattern_lines=guides)
+        self.assert_layer(mesh, outline, result, nodes, cells)
+        self.assertFalse(result.diagnostics['slot_repairs'])
+        for i in (0, 2, 3):
+            self.assert_pattern_covered(mesh, guides[i])
+        xy = mesh.nodes[result.outline, :2]
+        for y in (1.25, 1.75):
+            opening = xy[np.isclose(xy[:, 1], y), 0]
+            np.testing.assert_allclose([opening.min(), opening.max()], [1.5, 3.5])
 
     def test_two_independent_slots_are_filled_in_one_transaction(self):
         # Right-facing comb, with two unit-width gaps and a thick middle arm.

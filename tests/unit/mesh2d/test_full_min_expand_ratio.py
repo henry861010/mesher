@@ -43,7 +43,7 @@ class FullMinExpandRatioTests(unittest.TestCase):
 
     def test_restarted_search_snaps_before_a_thin_exterior_strip(self):
         outer = _rectangle(-3., -3., 7., 7.)
-        patterns = [[(-3., y), (7., y)] for y in (3.125, 3.627)]
+        patterns = [[(-3., y), (7., y)] for y in (3.125, 3.625)]
         for ratio, sizes in product((1., 1.5, 2., 4.), ([1.], [1., 1.])):
             with self.subTest(ratio=ratio, sizes=sizes):
                 mesh = _cell_mesh(_block(width=8, height=6), spacing=.5)
@@ -51,15 +51,15 @@ class FullMinExpandRatioTests(unittest.TestCase):
                 result = generate_full_adaptive_mesh(mesh, sizes, outer_outline=outer, pattern_lines=patterns,
                                                      expand_ratio=ratio, min_expand_ratio=.5)
                 keys, counts = self.assert_complete(result, outer, nodes, cells)
-                for y in (3.125, 3.627):
+                for y in (3.125, 3.625):
                     self.assert_axis_coverage(mesh.nodes[keys[counts == 2], :2], 0, y, -3., 7.)
                 tops = [mesh.nodes[layer[0], 1].max() for layer in result.layer_outlines]
-                np.testing.assert_allclose(tops, [3.627, 4.627][:len(sizes)])
+                np.testing.assert_allclose(tops, [3.625, 4.125][:len(sizes)])
                 diagnostics = result.diagnostics["layers"][0][0]
                 top = diagnostics["snapped_patterns"].index(1)
                 band = diagnostics["narrow_bands"][top]
                 np.testing.assert_allclose(band["guide_offsets"], [.125])
-                self.assertAlmostEqual(band["available_width"], .502)
+                self.assertAlmostEqual(band["available_width"], .5)
                 self.assertFalse(band["limited_by_target"])
                 new_cells = np.arange(len(cells), mesh.element_count)
                 aspect = MeshQualityChecker(mesh).calculate_aspect_ratio(new_cells).values
@@ -68,24 +68,24 @@ class FullMinExpandRatioTests(unittest.TestCase):
     def test_wall_clips_the_baseline_after_a_skipped_guide(self):
         mesh = _cell_mesh(_block(width=8, height=6), spacing=.5)
         nodes, cells = mesh.nodes.copy(), mesh.elements.copy()
-        outer = _rectangle(-3., -3., 7., 3.627)
+        outer = _rectangle(-3., -3., 7., 3.623)
         result = generate_full_adaptive_mesh(mesh, [1., 1.], outer_outline=outer, min_expand_ratio=.5,
                                              pattern_lines=[[(-3., 3.125), (7., 3.125)]])
         keys, counts = self.assert_complete(result, outer, nodes, cells)
         self.assert_axis_coverage(mesh.nodes[keys[counts == 2], :2], 0, 3.125, -3., 7.)
         widths = result.diagnostics["layers"][0][0]["edge_widths"]
         top, = [side for side in widths if all(y == 3. for x, y in side["source_segment"])]
-        self.assertAlmostEqual(top["requested_width"], 1.125)
+        self.assertAlmostEqual(top["requested_width"], .625)
         for span in top["widths"]:
-            self.assertAlmostEqual(span["actual_width"], .627)
-            self.assertAlmostEqual(span["available_width"], .502)
+            self.assertAlmostEqual(span["actual_width"], .623)
+            self.assertAlmostEqual(span["available_width"], .498)
 
     def test_only_free_chains_continue_after_two_facing_regions_meet(self):
         # The two parallel source faces at x=4 and x=10 have six units between them.
         mesh = _cell_mesh(_block() | _block(x0=10), spacing=1.)
         outer = _rectangle(-20, -20, 34, 24)
         old_nodes, old_cells = mesh.nodes.copy(), mesh.elements.copy()
-        result = generate_full_adaptive_mesh(mesh, [5., 5.], outer_outline=outer, min_expand_ratio=.5)
+        result = generate_full_adaptive_mesh(mesh, [10., 10.], outer_outline=outer, min_expand_ratio=.5)
         keys, counts = self.assert_complete(result, outer, old_nodes, old_cells)
         points = mesh.nodes[keys, :2]
         on_midline = np.all(np.isclose(points[:, :, 0], 7., rtol=0, atol=1e-8), axis=1)
@@ -230,7 +230,7 @@ class FullMinExpandRatioTests(unittest.TestCase):
         mesh = _cell_mesh(cells, spacing=1.)
         nodes, elements = mesh.nodes.copy(), mesh.elements.copy()
         outer = _rectangle(-4., -4., 12., 11.)
-        result = generate_full_adaptive_mesh(mesh, [.5, .5], outer_outline=outer)
+        result = generate_full_adaptive_mesh(mesh, [1., 1.], outer_outline=outer)
         self.assert_complete(result, outer, nodes, elements)
         for index, layer in enumerate(result.front_chains):
             self.assertEqual(len(layer[0]), 2)
@@ -262,7 +262,7 @@ class FullMinExpandRatioTests(unittest.TestCase):
             self.assertFalse(chain.closed)
             ends = mesh.nodes[np.asarray(chain.nodes)[[0, -1]], :2]
             np.testing.assert_allclose(ends[:, 0], 7.)
-            np.testing.assert_allclose(sorted(ends[:, 1]), [-12., 16.])
+            np.testing.assert_allclose(sorted(ends[:, 1]), [-6., 10.])
 
     def test_close_fillets_on_opposing_sides_share_remaining_clearance(self):
         mesh = _cell_mesh(_block() | _block(x0=10), spacing=1.)
@@ -323,7 +323,7 @@ class FullMinExpandRatioTests(unittest.TestCase):
         self.assert_axis_coverage(points, 1, -.75, -1., 6.)
         junction = np.max(np.abs(mesh.nodes[:, :2] - [-.75, -.5]), axis=1) < 1e-8
         self.assertEqual(junction.sum(), 1)
-        for layer, reach in zip(result.front_chains, [6., 7.]):
+        for layer, reach in zip(result.front_chains, [5., 5.5]):
             chain, = layer[0]
             self.assertFalse(chain.closed)
             xy = mesh.nodes[chain.nodes, :2]
@@ -337,8 +337,8 @@ class FullMinExpandRatioTests(unittest.TestCase):
         patterns = [[[-3., 4.125], [7., 4.125]], [[-3., 4.25], [7., 4.25]],
                     [[2., 4.], [2., 7.]]]
         options = dict(pattern_lines=patterns, min_expand_ratio=.5)
-        preview = plan_quad_sections(mesh, loop, 1., **options)
-        self.assertAlmostEqual(preview.front[:, 1].max(), 5.25)
+        preview = plan_quad_sections(mesh, loop, 1., expand_size=.5, **options)
+        self.assertAlmostEqual(preview.front[:, 1].max(), 4.75)
         result = generate_full_adaptive_mesh(mesh, [1.], outer_outline=outer, **options)
         keys, counts = self.assert_complete(result, outer, old_nodes, old_cells)
         chain, = result.front_chains[0][0]
@@ -346,7 +346,7 @@ class FullMinExpandRatioTests(unittest.TestCase):
         front = mesh.nodes[chain.nodes, :2]
         # The globally fixed boundary contains the original guide intersections,
         # and the same node IDs serve cells in the adapter and surrounding grid.
-        for point in [*preview.front, [2., 5.25], [-1., 4.125], [5., 4.25]]:
+        for point in [*preview.front, [2., 4.75], [-.5, 4.125], [4.5, 4.25]]:
             self.assertEqual(np.count_nonzero(np.max(np.abs(front - point), axis=1) < 1e-8), 1)
         interior = set(map(tuple, keys[counts == 2]))
         self.assertTrue(_segments(chain.nodes).issubset(interior))
@@ -384,7 +384,7 @@ class FullMinExpandRatioTests(unittest.TestCase):
         mesh = _ring()
         outer = _rectangle(-10., -10., 16., 16.)
         old_nodes, old_cells = mesh.nodes.copy(), mesh.elements.copy()
-        result = generate_full_adaptive_mesh(mesh, [3., 1.], outer_outline=outer, min_expand_ratio=.5)
+        result = generate_full_adaptive_mesh(mesh, [6., 1.], outer_outline=outer, min_expand_ratio=.5)
         self.assert_complete(result, outer, old_nodes, old_cells)
         hole, = [r['boundary_index'] for r in result.diagnostics['boundaries'] if r['kind'] == 'hole']
         for chains, outlines in zip(result.front_chains, result.layer_outlines):
@@ -395,7 +395,7 @@ class FullMinExpandRatioTests(unittest.TestCase):
         mesh = _ring(with_island=True)
         outer = _rectangle(-10., -10., 16., 16.)
         nodes, cells = mesh.nodes.copy(), mesh.elements.copy()
-        result = generate_full_adaptive_mesh(mesh, [.4, .5], outer_outline=outer, min_expand_ratio=.5)
+        result = generate_full_adaptive_mesh(mesh, [.8, 1.], outer_outline=outer, min_expand_ratio=.5)
         self.assert_complete(result, outer, nodes, cells)
         self.assertTrue(all(len(chains) == 1 and chains[0].closed for chains in result.front_chains[0]))
         final = result.front_chains[1]

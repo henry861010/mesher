@@ -7,10 +7,11 @@ from collections import Counter, defaultdict
 import numpy as np
 from ....tolerance import within_distance
 
-from ._geometry import BoxIndex, area, cross, intervals_cover, resolved_quad_turns, segment_relations
+from ._geometry import area, cross, resolved_quad_turns, segment_relations
 from ._old_mesh import FramedBoxes, edge_membership, old_edge_keys
+from ._packed_boxes import PackedBoxes
 from ._pattern_index import PatternFrame
-from ._patterns import covered_intervals, occupied_intervals
+from ._patterns import cells_covered
 from ._types import QuadLayerError, UnmeshableDirectQuadLayout
 
 
@@ -30,22 +31,39 @@ def _ccw_cells(points):
 
 def _cell_overlap(first, others, tol):
     """Vectorized strict separating-axis test against convex CCW cells."""
-    first_edges = np.roll(first, -1, axis=0) - first
-    other_edges = np.roll(others, -1, axis=1) - others
-    first_sides = cross(first_edges[:, None, None, :],
-                        others[None, :, :, :] - first[:, None, None, :])
-    first_separates = np.any(
-        first_sides.max(axis=2) <= tol * np.linalg.norm(first_edges, axis=1)[:, None], axis=0,
-    )
-    other_sides = cross(other_edges[:, :, None, :],
-                        first[None, None, :, :] - others[:, :, None, :])
-    other_separates = np.any(
-        other_sides.max(axis=2) <= tol * np.linalg.norm(other_edges, axis=2), axis=1,
-    )
-    return ~(first_separates | other_separates)
+    return _overlapping_pairs(first[None, :, :], others, tol)
+
+
+def _overlapping_pairs(first, second, tol):
+    """Separating-axis test on corresponding rows, including broadcast rows."""
+    def separated(a, b):
+        edges = np.roll(a, -1, axis=1) - a
+        sides = cross(edges[:, :, None, :], b[:, None, :, :] - a[:, :, None, :])
+        return np.any(sides.max(axis=2) <= tol * np.linalg.norm(edges, axis=2), axis=1)
+    return ~(separated(first, second) | separated(second, first))
+
+
+def _candidate_pairs(geometry, padding, index, same):
+    lower, upper = geometry.min(axis=1) - padding, geometry.max(axis=1) + padding
+    for rows, cols in index.batches(lower, upper):
+        if same:
+            keep = rows < cols
+            rows, cols = rows[keep], cols[keep]
+        for start in range(0, len(rows), 8192):
+            yield rows[start:start + 8192], cols[start:start + 8192]
+
+
+def _cells_disjoint(cells, other, index, tol, *, same):
+    return all(not np.any(_overlapping_pairs(cells[i], other[j], tol))
+               for i, j in _candidate_pairs(cells, tol, index, same))
 
 
 def _check_overlaps(new_cells, old_cells, new_index, old_index, tol):
+    if isinstance(new_index, PackedBoxes) and (not len(old_cells) or isinstance(old_index, PackedBoxes)):
+        if (_cells_disjoint(new_cells, new_cells, new_index, tol, same=True)
+                and (not len(old_cells) or _cells_disjoint(new_cells, old_cells, old_index, tol, same=False))):
+            return
+        # Replay a conflict in row order to report the same first pair.
     for i, cell in enumerate(new_cells):
         lower, upper = cell.min(axis=0) - tol, cell.max(axis=0) + tol
         candidates = new_index.query(lower, upper)
@@ -64,52 +82,67 @@ def _check_overlaps(new_cells, old_cells, new_index, old_index, tol):
                 )
 
 
-def _axis_continuation(a, b, c, d):
-    """Return whether two nondegenerate edges meet end to end on one axis."""
-    if a[1] == b[1] == c[1] == d[1]:
-        axis = 0
-    elif a[0] == b[0] == c[0] == d[0]:
-        axis = 1
-    else:
-        return False
-    lo, hi = sorted((a[axis], b[axis]))
-    other_lo, other_hi = sorted((c[axis], d[axis]))
-    return hi == other_lo or other_hi == lo
+def _edge_candidates(left, first, right, second, axis_continuations):
+    """Discard identical edges and pairs whose only contact is their shared node."""
+    shared = ((left[:, 0] == right[:, 0]) | (left[:, 0] == right[:, 1])
+              | (left[:, 1] == right[:, 0]) | (left[:, 1] == right[:, 1]))
+    u, v = first[:, 1] - first[:, 0], second[:, 1] - second[:, 0]
+    products = abs(u[:, 0] * v[:, 1]) + abs(u[:, 1] * v[:, 0])
+    parallel = abs(cross(u, v)) <= 8 * np.finfo(float).eps * products
+    check = np.any(left != right, axis=1) & (~shared | parallel)
+    if axis_continuations:
+        for axis in (0, 1):
+            normal = 1 - axis
+            on_axis = ((u[:, normal] == 0) & (v[:, normal] == 0)
+                       & (first[:, 0, normal] == second[:, 0, normal]))
+            a, b = first[:, 0, axis], first[:, 1, axis]
+            c, d = second[:, 0, axis], second[:, 1, axis]
+            end_to_end = (np.maximum(a, b) == np.minimum(c, d)) | (np.maximum(c, d) == np.minimum(a, b))
+            check &= ~(shared & on_axis & end_to_end)
+    return shared, check
+
+
+def _segment_conflicts(key, edge, other_keys, others, shared, tol, represented):
+    exact = None
+    if represented is not None:
+        world, origin, scale, physical_tol = represented
+        exact = (world[key, :2], world[other_keys, :2], origin, scale, physical_tol)
+    contact, first, last = segment_relations(*edge, others, tol, represented=exact)
+    return contact & (~shared | (np.linalg.norm(last - first, axis=1) > tol))
 
 
 def _edge_conflicts(edge_ids, edge, other_ids, others, tol, represented=None, *,
                     allow_axis_continuations=False):
     """Crossings, overlaps and coordinate-only contacts lack shared topology."""
-    if not len(others):
-        return np.zeros(0, dtype=bool)
-    a, b = edge
-    c, d = others[:, 0], others[:, 1]
-    u, v = b - a, d - c
-    if represented is None:
-        if np.linalg.norm(u) <= tol or np.any(np.linalg.norm(v, axis=1) <= tol):
-            _failure("mesh contains a zero-length geometric edge")
-    shared = np.any(edge_ids[:, None, None] == other_ids[None, :, :], axis=(0, 2))
-    identical = np.all(other_ids == edge_ids, axis=1)
-    # Nonparallel edges sharing an actual node can only intersect at that node.
-    # Retain nearly parallel candidates for exact overlap classification.
-    determinant = cross(u, v)
-    products = np.abs(u[0] * v[:, 1]) + np.abs(u[1] * v[:, 0])
-    possible_overlap = np.abs(determinant) <= 8 * np.finfo(float).eps * products
-    ids = np.flatnonzero(~identical & (~shared | possible_overlap))
-    if allow_axis_continuations and represented is None:
-        # For a shared node between disjoint interval interiors, that node is
-        # the entire intersection. Keep original indices for conflict reporting.
-        ids = [i for i in ids if not (shared[i] and _axis_continuation(a, b, c[i], d[i]))]
     conflicts = np.zeros(len(others), dtype=bool)
-    if len(ids):
-        exact = None
-        if represented is not None:
-            world, origin, scale, physical_tol = represented
-            exact = (world[edge_ids, :2], world[other_ids[ids], :2], origin, scale, physical_tol)
-        contact, first, last = segment_relations(a, b, others[ids], tol, represented=exact)
-        overlap = np.linalg.norm(last - first, axis=1) > tol
-        conflicts[ids] = contact & (~shared[ids] | overlap)
+    if len(others):
+        if represented is None and (np.linalg.norm(edge[1] - edge[0]) <= tol
+                                    or np.any(np.linalg.norm(others[:, 1] - others[:, 0], axis=1) <= tol)):
+            _failure("mesh contains a zero-length geometric edge")
+        shared, check = _edge_candidates(edge_ids[None], edge[None], other_ids, others,
+                                         allow_axis_continuations and represented is None)
+        if np.any(check):
+            conflicts[check] = _segment_conflicts(edge_ids, edge, other_ids[check], others[check],
+                                                  shared[check], tol, represented)
     return conflicts
+
+
+def _edges_disjoint(keys, edges, other_keys, other_edges, index, tol, padding, represented, *, same,
+                    allow_axis_continuations=False):
+    if represented is None:
+        for lines in ((edges,) if same else (edges, other_edges)):
+            if np.any(np.linalg.norm(lines[:, 1] - lines[:, 0], axis=1) <= tol):
+                return False
+    for rows, cols in _candidate_pairs(edges, padding, index, same):
+        shared, check = _edge_candidates(keys[rows], edges[rows], other_keys[cols], other_edges[cols],
+                                         allow_axis_continuations and represented is None)
+        rows, cols, shared = rows[check], cols[check], shared[check]
+        for row, start, count in zip(*np.unique(rows, return_index=True, return_counts=True)):
+            ids = cols[start:start + count]
+            if np.any(_segment_conflicts(keys[row], edges[row], other_keys[ids], other_edges[ids],
+                                         shared[start:start + count], tol, represented)):
+                return False
+    return True
 
 
 def _check_edge_geometry(new_keys, new_edges, old_keys, old_edges, new_index, old_index, tol,
@@ -121,6 +154,15 @@ def _check_edge_geometry(new_keys, new_edges, old_keys, old_edges, new_index, ol
         magnitude = max(float(np.max(np.abs(new_edges), initial=0.)),
                         float(np.max(np.abs(old_edges), initial=0.)), tol)
         padding += 64 * np.finfo(float).eps * magnitude
+    if isinstance(new_index, PackedBoxes) and (not len(old_edges) or isinstance(old_index, PackedBoxes)):
+        if (_edges_disjoint(new_keys, new_edges, new_keys, new_edges, new_index, tol, padding, represented,
+                            same=True, allow_axis_continuations=allow_axis_continuations)
+                and (not len(old_edges) or _edges_disjoint(new_keys, new_edges, old_keys, old_edges, old_index,
+                                                          tol, padding, represented, same=False,
+                                                          allow_axis_continuations=allow_axis_continuations))):
+            return
+        # Preserve the scalar check's priority between short edges, self
+        # intersections, and contacts with an existing element.
     for i, edge in enumerate(new_edges):
         lower, upper = edge.min(axis=0) - padding, edge.max(axis=0) + padding
         candidates = new_index.query(lower, upper)
@@ -158,11 +200,12 @@ def _check_patterns(patterns, new_cells, old_cells, new_cell_index, old_cell_ind
         candidates = enumerate(patterns)
     for i, pattern in candidates:
         lower, upper = pattern.bounds(tol)
-        required = occupied_intervals(pattern, new_cells[new_cell_index.query(lower, upper)], tol)
-        required += occupied_intervals(pattern, old_cells[old_cell_index.query(lower, upper)], tol)
-        covering = covered_intervals(pattern, new_edges[new_edge_index.query(lower, upper)], tol)
-        covering += covered_intervals(pattern, old_edges[old_edge_index.query(lower, upper)], tol)
-        if not intervals_cover(required, covering, tol):
+        cells = new_cells[new_cell_index.query(lower, upper)]
+        edges = new_edges[new_edge_index.query(lower, upper)]
+        if len(old_cells):
+            cells = np.concatenate((cells, old_cells[old_cell_index.query(lower, upper)]))
+            edges = np.concatenate((edges, old_edges[old_edge_index.query(lower, upper)]))
+        if not cells_covered(pattern, cells, edges, tol):
             _failure("a finite pattern cuts through a mesh element", pattern_index=i)
 
 
@@ -319,16 +362,16 @@ def validate_patch(mesh, nodes, quads, outline, data):
 
     new_edges = nodes[new_keys, :2]
     old_edges = data["xy"][old_keys]
-    new_edge_index = BoxIndex(new_edges.min(axis=1), new_edges.max(axis=1), tol)
+    new_edge_index = PackedBoxes(new_edges.min(axis=1), new_edges.max(axis=1), tol)
     old_edge_index = (FramedBoxes(snapshot.edges, frame) if shared_snapshot else
-                      BoxIndex(old_edges.min(axis=1), old_edges.max(axis=1), tol))
+                      PackedBoxes(old_edges.min(axis=1), old_edges.max(axis=1), tol))
     _check_edge_geometry(new_keys, new_edges, old_keys, old_edges,
                          new_edge_index, old_edge_index, tol, represented)
 
-    new_cell_index = BoxIndex(new_cells.min(axis=1), new_cells.max(axis=1), tol)
+    new_cell_index = PackedBoxes(new_cells.min(axis=1), new_cells.max(axis=1), tol)
     old_cells = _ccw_cells(data["xy"][mesh.elements])
     old_cell_index = (FramedBoxes(snapshot.cells, frame) if shared_snapshot else
-                      BoxIndex(old_cells.min(axis=1), old_cells.max(axis=1), tol))
+                      PackedBoxes(old_cells.min(axis=1), old_cells.max(axis=1), tol))
     _check_overlaps(new_cells, old_cells, new_cell_index, old_cell_index, data["numeric_tol"])
     _check_patterns(data["pattern_records"], new_cells, old_cells, new_cell_index, old_cell_index,
                     new_edges, old_edges, new_edge_index, old_edge_index, tol,

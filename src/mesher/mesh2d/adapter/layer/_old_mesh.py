@@ -2,7 +2,7 @@
 
 import numpy as np
 
-from ._geometry import BoxIndex
+from ._packed_boxes import PackedBoxes
 from ._pattern_index import record_work
 
 
@@ -11,12 +11,17 @@ _EDGE_DTYPE = np.dtype([("a", np.int64), ("b", np.int64)])
 
 def counted_edge_keys(elements):
     """Return sorted node pairs and the number of cells incident to each edge."""
-    edges = np.stack((elements, np.roll(elements, -1, axis=1)), axis=-1)
-    edges = np.sort(edges.reshape(-1, 2), axis=1)
-    # A record view avoids Python tuples and retains lexicographic order.
-    records = np.ascontiguousarray(edges, dtype=np.int64).view(_EDGE_DTYPE).ravel()
-    unique, counts = np.unique(records, return_counts=True)
-    return unique.view(np.int64).reshape(-1, 2), counts
+    # Mesh connectivity uses nonnegative int32 node IDs. The high word sorts
+    # by the first endpoint, including when the mesh uses the largest valid ID.
+    first = np.asarray(elements, dtype=np.int64)
+    second = np.roll(first, -1, axis=1)
+    lo, hi = np.minimum(first, second), np.maximum(first, second)
+    if lo.min(initial=0) < 0 or hi.max(initial=0) > np.iinfo(np.int32).max:
+        pairs = np.column_stack((lo.ravel(), hi.ravel()))
+        return np.unique(pairs, axis=0, return_counts=True)
+    packed = (lo << 32) | hi
+    keys, counts = np.unique(packed, return_counts=True)
+    return np.column_stack((keys >> 32, keys & 0xffffffff)), counts
 
 
 def old_edge_keys(elements, data, *, boundary_only=False):
@@ -51,8 +56,8 @@ class OldPatternGeometry:
         self.boundary = self.keys[counts == 1]
         xy = mesh.nodes[:, :2]
         cells, edges = xy[mesh.elements], xy[self.keys]
-        self.cells = BoxIndex(cells.min(axis=1), cells.max(axis=1))
-        self.edges = BoxIndex(edges.min(axis=1), edges.max(axis=1))
+        self.cells = PackedBoxes(cells.min(axis=1), cells.max(axis=1))
+        self.edges = PackedBoxes(edges.min(axis=1), edges.max(axis=1))
         self.certified = set()
         self._pairs = None
 

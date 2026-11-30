@@ -6,7 +6,7 @@ from collections import defaultdict
 import numpy as np
 
 from ._contact import Side, _advance, _merge_sides, sweep_roundoff
-from ._full_geometry import complement_domains
+from ._full_geometry import complement_domains, full_expand_size
 from ._growth_space import GrowthSpace
 from ._quality import exceeds_join_aspect, quad_shape
 from .layer._geometry import BoxIndex
@@ -32,7 +32,7 @@ def contact_anchors(domain, sides, size, patterns, ratio, floor, policy):
     if not (floor and len(patterns)):
         bounds = np.asarray([[s.start, s.end] for s in sides], dtype=float)
         lower, upper = bounds.min(axis=1), bounds.max(axis=1)
-        reach = size * ratio
+        reach = full_expand_size(size) * ratio
         for i, s in enumerate(sides):
             normal = 1 - s.axis
             if s.normal > 0:

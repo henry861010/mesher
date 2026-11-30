@@ -7,11 +7,11 @@ import numpy as np
 from .....tolerance import GeometryToleranceError, resolve_tolerance, within_distance
 
 from ....model import Mesh2D, _validate_zero_z
-from .._geometry import BoxIndex, area, cross, intervals_cover, scaled_cell_edges, segment_contacts
+from .._geometry import BoxIndex, area, cross, scaled_cell_edges, segment_contacts
 from .._old_mesh import old_pattern_geometry
 from .._pattern_index import PatternFrame, PatternIndex, record_work
 from .._patterns import (PATTERN_RANGE_LIMIT, AxisPattern, covered_intervals,
-                         occupied_intervals, pattern_contacts)
+                         cells_covered, pattern_contacts)
 from .._types import QuadLayerError, UnmeshableDirectQuadLayout
 
 
@@ -428,11 +428,7 @@ def _validate_old_patterns(mesh, data):
         if not len(cells):
             continue
         record_work("old_coverage_checks")
-        required = occupied_intervals(pattern, cells, tol)
-        if not required:
-            continue
         lines = in_bounds(xy[snapshot.keys[edges]], lo, hi)
-        covering = covered_intervals(pattern, lines, tol)
-        if not intervals_cover(required, covering, tol):
+        if not cells_covered(pattern, cells, lines, tol):
             _fail("pattern cuts through an existing element", "fixed_boundary_conflict", pattern_index=i)
     snapshot.certified.add(frame_key)

@@ -77,7 +77,7 @@ class LocalContactTests(unittest.TestCase):
             self.assertFalse(chain.closed)
             xy = mesh.nodes[chain.nodes, :2]
             np.testing.assert_allclose(xy[[0, -1], 0], -50)
-            self.assertAlmostEqual(xy[:, 0].max(), [225, 375][index])
+            self.assertAlmostEqual(xy[:, 0].max(), [162.5, 237.5][index])
             self.assertTrue(result.diagnostics['layers'][index][1]['line_policy_active'])
 
     def test_offset_and_diagonal_contacts_have_positive_area_and_retry(self):
@@ -108,8 +108,8 @@ class LocalContactTests(unittest.TestCase):
         right = generate_rectilinear_mesh(.5, [12.75, 14.75], [0, 2])
         outer = _rectangle(-3, -3, 18, 6)
         combined = EditorMesh2D.merge(slot, EditorMesh2D.merge(left, right))
-        separate = generate_full_adaptive_mesh(slot, [.5, .5], outer_outline=outer)
-        joined = generate_full_adaptive_mesh(combined, [.5, .5], outer_outline=outer)
+        separate = generate_full_adaptive_mesh(slot, [1., 1.], outer_outline=outer)
+        joined = generate_full_adaptive_mesh(combined, [1., 1.], outer_outline=outer)
         for result in (separate, joined):
             first = result.diagnostics["layers"][0][0]
             repair, = first["slot_repairs"]

@@ -57,26 +57,26 @@ class PointContactTests(unittest.TestCase):
         self.assertFalse(links)
 
     def test_contact_on_first_middle_and_final_layer(self):
-        for sizes, index in (([1.],0), ([1.,1.],0), ([.5,.5,1.],1), ([.5,.5],1)):
+        for sizes, index in (([2.],0), ([2.,2.],0), ([1.,1.,2.],1), ([1.,1.],1)):
             with self.subTest(sizes=sizes):
                 self.check_point(self.build(sizes), index)
 
     def test_following_layer_covers_the_union_of_the_true_sweeps(self):
-        for h in (.5,1.,2.):
-            with self.subTest(next_size=h):
-                result = self.build([1.,h,1.])
+        for size in (1., 2., 4.):
+            with self.subTest(next_size=size):
+                result = self.build([2., size, 2.])
                 self.check_point(result, 0)
                 front, = result.diagnostics['active_fronts'][1]
                 self.assertEqual(front['boundary_indices'], [0,1])
                 xy = result.mesh.nodes[front['nodes'], :2]
-                self.assertAlmostEqual(abs(area(xy)), 2*(4+2*h)**2-(2*h)**2)
+                self.assertAlmostEqual(abs(area(xy)), 2 * (4 + size)**2 - size**2)
 
     def test_last_layer_with_distant_component(self):
-        self.check_point(self.build([1.], remote=True), 0)
+        self.check_point(self.build([2.], remote=True), 0)
 
     def test_three_diagonal_seeds_share_two_points_then_one_front(self):
         mesh = _cell_mesh(_block() | _block(8, 8) | _block(16, 16))
-        result = generate_full_adaptive_mesh(mesh, [1., .5], outer_outline=_rectangle(-5, -5, 16, 16))
+        result = generate_full_adaptive_mesh(mesh, [2., 1.], outer_outline=_rectangle(-5, -5, 16, 16))
         events = [e for e in result.diagnostics['contact_events'] if e['kind'] == 'point_contact']
         self.assertEqual({tuple(e['point']) for e in events}, {(3., 3.), (7., 7.)})
         self.assertTrue(all(e['patch_area'] == 0. and e['added_elements'] == 0 for e in events))
@@ -89,7 +89,7 @@ class PointContactTests(unittest.TestCase):
     def test_wall_extending_into_free_sector(self):
         wall = [(-5, -5), (15, -5), (15, 15), (2.75, 15), (2.75, 3.5),
                 (2.25, 3.5), (2.25, 15), (-5, 15)]
-        for sizes in ([1.], [1., 1.]):
+        for sizes in ([2.], [2., 2.]):
             with self.subTest(sizes=sizes):
                 mesh = _cell_mesh(_block() | _block(8, 8))
                 result = generate_full_adaptive_mesh(mesh, sizes, outer_outline=wall)
@@ -101,7 +101,7 @@ class PointContactTests(unittest.TestCase):
         for other, expected in (((18, 8), 'region_merge'), ((20, 20), 'point_contact')):
             with self.subTest(other=other):
                 mesh = _cell_mesh(_block() | _block(8, 8) | _block(*other))
-                result = generate_full_adaptive_mesh(mesh, [1., 1., 1.], outer_outline=_rectangle(-5, -5, 20, 20))
+                result = generate_full_adaptive_mesh(mesh, [2., 2., 2.], outer_outline=_rectangle(-5, -5, 20, 20))
                 events = [e for e in result.diagnostics['contact_events']
                           if e['layer_index'] == 1 and e['kind'] == expected]
                 self.assertEqual(len(events), 1)
@@ -113,10 +113,10 @@ class PointContactTests(unittest.TestCase):
                 self.assertEqual(point_location(np.array([1.5, 4.5]), xy, 0.), -1)
 
     def test_scaled_and_translated_point(self):
-        self.check_point(self.build([1.,.5], scale=.001, offset=1.), 0, scale=.001, offset=1.)
+        self.check_point(self.build([2.,1.], scale=.001, offset=1.), 0, scale=.001, offset=1.)
 
     def test_layer_size_distinguishes_gap_point_and_area_at_same_corners(self):
-        for size, kind in ((.99, None), (1., 'point_contact'), (1.01, 'region_merge')):
+        for size, kind in ((1.98, None), (2., 'point_contact'), (2.02, 'region_merge')):
             with self.subTest(size=size):
                 result = self.build([size])
                 events = [e for e in result.diagnostics['contact_events']

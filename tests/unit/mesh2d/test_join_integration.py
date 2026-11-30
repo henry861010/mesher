@@ -43,7 +43,7 @@ class JoinIntegrationTests(unittest.TestCase):
         ring = _cell_mesh(_block(-1, -1, 14, 14) - _block(0, 0, 12, 12), spacing=1.)
         mesh = EditorMesh2D.merge(ring, block(2.8, 4.3, 2, 2))
         original = mesh.nodes.copy()
-        result = generate_full_adaptive_mesh(mesh, [.6, .9, .6], outer_outline=_rectangle(-6, -6, 19, 19),
+        result = generate_full_adaptive_mesh(mesh, [1.2, 1.8, 1.2], outer_outline=_rectangle(-6, -6, 19, 19),
                                              fixed_node_ids=range(mesh.node_count))
         hole, = [b['boundary_index'] for b in result.diagnostics['boundaries'] if b['kind'] == 'hole']
         island, = [b['boundary_index'] for b in result.diagnostics['boundaries'] if b['parent_index'] == hole]
@@ -64,10 +64,10 @@ class JoinIntegrationTests(unittest.TestCase):
         np.testing.assert_array_equal(mesh.nodes[:len(original)], original)
 
     def test_decreasing_layers_reserve_only_before_a_reachable_join(self):
-        for final, contact in ((.59, False), (.6, True)):
+        for final, contact in ((1.18, False), (1.2, True)):
             with self.subTest(final=final):
                 mesh = EditorMesh2D.merge(block(0, 0, 2, 7), block(5.2, 2.6, 2, 2))
-                result = generate_full_adaptive_mesh(mesh, [1., final], outer_outline=_rectangle(-6, -6, 14, 14),
+                result = generate_full_adaptive_mesh(mesh, [2., final], outer_outline=_rectangle(-6, -6, 14, 14),
                                                      fixed_node_ids=range(mesh.node_count))
                 points = [p for row in result.diagnostics['layers'][0] for p in row.get('join_reserved_points', ())]
                 events = merges(result)
@@ -81,14 +81,14 @@ class JoinIntegrationTests(unittest.TestCase):
                 self.check_patch_and_neighbors(mesh, event, 1.2 * 4.)
 
     def test_equal_lip_counts_with_unequal_counts_either_side_of_a_guide(self):
-        mesh, _ = sampled_pair(range(7), [0, .75, 1.5, 2.8, 3, 4.5, 6], 8, axis=0)
+        mesh, _ = sampled_pair(range(7), [0, .75, 1.5, 2.8, 3, 4.5, 6], 4, axis=0)
         original = mesh.nodes.copy()
         result = generate_full_adaptive_mesh(mesh, [5], outer_outline=_rectangle(-12, -12, 18, 20),
-                                             pattern_lines=[[(3, 0), (3, 8)]],
+                                             pattern_lines=[[(3, 0), (3, 4)]],
                                              fixed_node_ids=range(mesh.node_count))
         event, = merges(result)
         self.assertEqual(event['shape'], 'rectangle')
-        self.check_patch_and_neighbors(mesh, event, expected_area=48)
+        self.check_patch_and_neighbors(mesh, event, expected_area=24)
         np.testing.assert_array_equal(mesh.nodes[:len(original)], original)
 
         patch = mesh.elements[event['element_start']:event['element_end']]
@@ -96,13 +96,13 @@ class JoinIntegrationTests(unittest.TestCase):
         guide_edges = edges[np.all(mesh.nodes[edges, 0] == 3, axis=1)]
         segments, counts = np.unique(np.sort(mesh.nodes[guide_edges, 1], axis=1), axis=0, return_counts=True)
         self.assertTrue(np.all(counts == 2))
-        self.assertEqual((segments[0, 0], segments[-1, 1]), (0, 8))
+        self.assertEqual((segments[0, 0], segments[-1, 1]), (0, 4))
         np.testing.assert_array_equal(segments[:-1, 1], segments[1:, 0])
 
     def test_material_crossing_an_oblique_patch_is_a_shared_edge_chain(self):
         mesh, _ = sampled_pair([0, 1, 2, 3], [.3, 1.3, 2.3, 3.3], 2.)
         lines = np.array([[[.5, 1.5], [1.5, 1.5]], [[1., 1.2], [1., 2.3]]])
-        result = generate_full_adaptive_mesh(mesh, [1.3, .9], outer_outline=_rectangle(-6, -6, 8, 11),
+        result = generate_full_adaptive_mesh(mesh, [2.6, 1.8], outer_outline=_rectangle(-6, -6, 8, 11),
                                              pattern_lines=lines, tolerance=1e-6, fixed_node_ids=range(mesh.node_count))
         event, = merges(result)
         self.assertEqual(event['shape'], 'oblique')
@@ -133,7 +133,7 @@ class JoinIntegrationTests(unittest.TestCase):
         together = EditorMesh2D.merge(left, right)
 
         def actual_patches(mesh):
-            result = generate_full_adaptive_mesh(mesh, [1.3, 1.1], outer_outline=_rectangle(-6, -6, 22, 11),
+            result = generate_full_adaptive_mesh(mesh, [2.6, 2.2], outer_outline=_rectangle(-6, -6, 22, 11),
                                                  tolerance=1e-6, fixed_node_ids=range(mesh.node_count))
             geometries = {}
             for event in merges(result):

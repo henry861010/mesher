@@ -220,7 +220,7 @@ class FullJoinShapeTests(unittest.TestCase):
             with self.subTest(shape=shape, gap=gap):
                 mesh, _ = sampled_pair(a, b, gap)
                 before, elements = mesh.nodes.copy(), mesh.elements.copy()
-                result = generate_full_adaptive_mesh(mesh, [h, h], outer_outline=self.frame,
+                result = generate_full_adaptive_mesh(mesh, [2 * h, 2 * h], outer_outline=self.frame,
                          tolerance=1e-6, fixed_node_ids=None if shape == 'slid_rectangle' else range(len(before)))
                 event, = [e for e in result.diagnostics['contact_events'] if e['kind'] == 'region_merge']
                 self.assertEqual((event['layer_index'], event['shape']), (0, shape))
@@ -251,7 +251,7 @@ class FullJoinShapeTests(unittest.TestCase):
             mesh, _ = sampled_pair([0, .2, 1.2, 2.2], [.2, 1.2, 2.2], 1)
             original_count = mesh.element_count
             wall = [(-4., boundary_y), (6., boundary_y), (6., 8.), (-4., 8.)]
-            result = generate_full_adaptive_mesh(mesh, [1., 1.], tolerance=1e-6, outer_outline=wall,
+            result = generate_full_adaptive_mesh(mesh, [2., 2.], tolerance=1e-6, outer_outline=wall,
                                                  pattern_lines=guides, fixed_node_ids=range(mesh.node_count))
             event, = [e for e in result.diagnostics['contact_events'] if e['kind'] == 'region_merge']
             self.assertEqual(event['shape'], shape)
@@ -285,7 +285,7 @@ class FullJoinShapeTests(unittest.TestCase):
             if reverse:
                 seeds.reverse()
             mesh = EditorMesh2D.merge(EditorMesh2D.merge(*seeds[:2]), seeds[2])
-            result = generate_full_adaptive_mesh(mesh, [1.3, 1.], outer_outline=wall,
+            result = generate_full_adaptive_mesh(mesh, [2.6, 2.], outer_outline=wall,
                                                  fixed_node_ids=range(mesh.node_count))
             events = [e for e in result.diagnostics['contact_events'] if e['kind'] == 'region_merge']
             self.assertEqual([e['layer_index'] for e in events], expected)
@@ -338,7 +338,7 @@ class FullJoinShapeTests(unittest.TestCase):
                 cells = cells[:, ::-1]
             xy = transform(mesh.nodes[:, :2])
             mesh = Mesh2D(xy[::-1], (len(xy)-1 - cells)[::-1])
-            result = generate_full_adaptive_mesh(mesh, np.array([1.3, 1.3])*scale,
+            result = generate_full_adaptive_mesh(mesh, np.array([2.6, 2.6])*scale,
                         outer_outline=transform(self.frame), tolerance=1e-6*scale, fixed_node_ids=range(len(xy)))
             patch, = [e for e in result.diagnostics['contact_events'] if e['kind'] == 'region_merge']
             self.assertEqual(patch['shape'], 'oblique')

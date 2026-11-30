@@ -8,6 +8,7 @@ import numpy as np
 
 from mesher.mesh2d.adapter import generate_layer_adaptive_mesh
 from mesher.mesh2d.adapter.visualization import plot_quad_layer
+from tests.unit.mesh2d.test_local_corner_sections import _slot
 from tests.unit.mesh2d.test_quad_sections import _cells
 from tests.unit.mesh2d.test_slot_repair import _c_slot
 
@@ -48,6 +49,14 @@ class QuadLayerVisualizationTests(unittest.TestCase):
         labels = [text.get_text() for text in figure.legends[0].get_texts()]
         self.assertIn("Slot repair", labels)
         self.assertNotIn("Corner repair", labels)
+
+    def test_open_slot_face_renders_in_the_section_legend(self):
+        mesh, outline = _slot(5.1, floor=[2.55])
+        layer = generate_layer_adaptive_mesh(mesh, outline, 5., expand_size=2.5)
+        figure = plot_quad_layer(layer, outline)
+        figure.canvas.draw()
+        self.assert_all_cells_drawn(figure.axes[2], mesh)
+        self.assertIn("U_SLOT", [text.get_text() for text in figure.legends[0].get_texts()])
 
     def test_corner_cells_and_bent_boundary_render_with_shared_repair_legend(self):
         mesh, outline = _cells({(0, 0), (1, 0), (1, 1)})

@@ -20,6 +20,7 @@ _SECTION_COLORS = {
     "INNER_LEFT": "#d99ac2",
     "INNER_RIGHT": "#8fc6aa",
     "INNER_BOTH": "#e3aa93",
+    "U_SLOT": "#7bbabd",
 }
 
 _REPAIR_STYLES = {

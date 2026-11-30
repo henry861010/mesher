@@ -11,7 +11,7 @@ from math import hypot
 
 import numpy as np
 
-from ._geometry import cross
+from ._geometry import cross, intervals_cover
 from ._types import QuadLayerError
 
 
@@ -153,6 +153,28 @@ def covered_intervals(pattern, edges, tol):
     upper = np.minimum(pattern.hi, values.max(axis=1))
     good = upper > lower
     return list(zip(lower[good].tolist(), upper[good].tolist()))
+
+
+# Inside this range differences, cross products and the sum of four turns in
+# occupied_intervals are representable. Outside it retain its range checks.
+_CLIP_SAFE = np.sqrt(np.finfo(float).max) / 16
+
+
+def cells_covered(pattern, cells, edges, tol):
+    """Prove coverage from axial projections, clipping only ambiguous cells."""
+    covering = covered_intervals(pattern, edges, tol)
+    if not len(cells):
+        return True
+    if (np.max(np.abs(cells)) < _CLIP_SAFE and
+            max(abs(pattern.lo), abs(pattern.hi), abs(pattern.support), tol) < _CLIP_SAFE):
+        stations = cells[:, :, pattern.axis]
+        lo = np.maximum(stations.min(axis=1), pattern.lo)
+        hi = np.minimum(stations.max(axis=1), pattern.hi)
+        # Clipping can only shorten each interval. If each entire projection
+        # is already covered, its exact intersection must be covered as well.
+        if intervals_cover(zip(lo.tolist(), hi.tolist()), covering, tol):
+            return True
+    return intervals_cover(occupied_intervals(pattern, cells, tol), covering, tol)
 
 
 def occupied_intervals(pattern, cells, tol):

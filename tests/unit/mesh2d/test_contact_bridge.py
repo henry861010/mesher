@@ -131,7 +131,7 @@ class ContactBridgeTests(unittest.TestCase):
 
     def test_second_layer_uses_previously_sampled_lips(self):
         for floor in (None, .5):
-            cells, result = self._mesh(1.2, floor=floor, sizes=[.5, .5])
+            cells, result = self._mesh(1.2, floor=floor, sizes=[1., 1.])
             bridge, = result.diagnostics["layers"][1][0]["contact_bridges"]
             (x0, low), (x1, high) = bridge["bounds"]
             np.testing.assert_allclose([x0, x1], [4.5, 4.7])

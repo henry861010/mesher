@@ -60,29 +60,41 @@ def build_joined_layer(local, size, previous, layer, final, *, next_size, valida
     allowances, supports = movement.allowance.copy(), movement.supports.copy()
     lengths = [len(local.events), len(local.regions), len(local.active)]
     local.rejected_continuations = {}
+    local.baseline_regions = set()
     while True:
+        local.aligned_regions = {}
         local.layer_trials = []
         try:
             chains, records = local.layer(size, previous, layer, final, next_size=next_size)
             check_continuations(local)
             outer_ids = validate_final(local) if final else None
             return chains, records, outer_ids
-        except QuadLayerError as error:
-            if error.code in {"numeric_range_exceeded", "element_limit_exceeded"}:
+        except ValueError as error:
+            if not isinstance(error, QuadLayerError) and not local.aligned_regions:
                 raise
-            affected = set(error.context.get("boundary_indices", ()))
-            exact = error.context.get("footprint")
-            exact = None if exact is None else tuple(map(tuple, exact))
-            rejected = next((i for i in reversed(range(len(local.layer_trials)))
-                             if (exact is None or local.layer_trials[i][0] == exact)
-                             and (not affected or affected.intersection(local.layer_trials[i][1]))), None)
-            if rejected is None:
-                raise
-            # Its continuation can become feasible if a preceding neighbour's
-            # join changes. Exclude it only on the branch actually tested.
-            branch = tuple(trial[0] for trial in local.layer_trials[:rejected+1])
-            local.rejected_continuations[branch] = dict(code=error.code, message=str(error),
-                                                        footprint=branch[-1], context=error.context)
+            affected = set(getattr(error, "context", {}).get("boundary_indices", ()))
+            if local.aligned_regions:
+                # Undo an optional interface change before rejecting a contact
+                # or propagating a fixed-boundary construction failure.
+                failed = {i for i, owners in local.aligned_regions.items() if affected & owners}
+                local.baseline_regions.update(failed or local.aligned_regions)
+            else:
+                if error.code in {"numeric_range_exceeded", "element_limit_exceeded"}:
+                    raise
+                exact = error.context.get("footprint")
+                exact = None if exact is None else tuple(map(tuple, exact))
+                rejected = next((i for i in reversed(range(len(local.layer_trials)))
+                                 if (exact is None or local.layer_trials[i][0] == exact)
+                                 and (not affected or affected.intersection(local.layer_trials[i][1]))), None)
+                if rejected is None:
+                    raise
+                # Its continuation can become feasible if a preceding neighbour's
+                # join changes. Exclude it only on the branch actually tested.
+                branch = tuple(trial[0] for trial in local.layer_trials[:rejected+1])
+                local.rejected_continuations[branch] = dict(code=error.code, message=str(error),
+                                                            footprint=branch[-1], context=error.context)
+                # A different join can give the re-planned regions new indices.
+                local.baseline_regions.clear()
         local.mesh = original_mesh
         if original_mesh.nodes is not nodes or original_mesh.elements is not cells:
             local.mesh.replace_data(nodes=nodes, elements=cells)

@@ -33,9 +33,9 @@ class SlopingReachTests(unittest.TestCase):
         guides = [] if guide is None else [np.array([[-.5, guide], [2., guide]])]
         patterns = PatternIndex.of([line[:, ::-1] for line in guides] if transpose else guides)
         search = ContactSearch({'recomputed_fronts': 0})
-        hits = search.witnesses(projected, space, 1., patterns, 1.5, 0., policy)
+        hits = search.witnesses(projected, space, 2., patterns, 1.5, 0., policy)
         self.assertIn((0, 1), hits, 'the projection must overestimate reach in this fixture')
-        return physical_witnesses(hits, actual, projected, face, 1., patterns, 1.5, 0., policy, space)
+        return physical_witnesses(hits, actual, projected, face, 2., patterns, 1.5, 0., policy, space)
 
     def test_true_support_distinguishes_a_gap_a_tangent_and_positive_overlap(self):
         # The lower target is y=3+x/4. The other miter reaches at most
@@ -52,7 +52,7 @@ class SlopingReachTests(unittest.TestCase):
 
     def test_a_guide_must_be_within_reach_from_the_real_edge(self):
         # At x=1.6 the source is y=2.4. The guide at 3.91 exceeds
-        # expand_ratio*h=1.5 everywhere that the other miter can reach.
+        # expand_ratio*expand_size=1.5 everywhere that the other miter can reach.
         for guide, reachable in ((3.91, False), (3.8, True)):
             with self.subTest(guide=guide):
                 reached, tips = self.contacts(4.65, guide=guide)
