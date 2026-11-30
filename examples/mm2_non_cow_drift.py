@@ -6,6 +6,9 @@ Angles are measured from the side normal on edges spanning the second layer.
 
 Run both cases headlessly from the repository root, using the v1 dependencies.
     PYTHONPATH=src venv/bin/python examples/mm2_non_cow_drift.py --plot build/mm2-non-cow-drift.png
+
+To compare two revisions, save the refined mesh with --save-refined before
+changing the planner, then pass that file to --compare-refined with --plot.
 """
 
 import argparse
@@ -14,8 +17,10 @@ from pathlib import Path
 
 import numpy as np
 
+from mesher import Mesh2D
 from mesher.mesh2d.editor import EditorMesh2D
 from mesher.mesh2d.generators import generate_rectilinear_mesh
+from mesher.mesh2d.quality import MeshQualityChecker
 
 if __package__:
     from . import mm2_optimize_v1 as v1
@@ -89,17 +94,34 @@ def _cross_edges(mesh, adapter_start, cow_bounds, hole_bounds):
     return by_side
 
 
-def _report(label, sides):
-    print(label)
+def _fixed_start(mesh, adapter_start, cow_bounds):
+    """Locate the second-layer elements outside the first rectangular front."""
+    expansion = v1.FIRST_LAYER_EXPAND_RATIO * v1.GLOBAL_ELEMENT_SIZE
+    centers = mesh.nodes[mesh.elements[adapter_start:], :2].mean(axis=1)
+    outside = np.any((centers < cow_bounds[0] - expansion) | (centers > cow_bounds[1] + expansion), axis=1)
+    first = np.flatnonzero(outside)[0]
+    if not outside[first:].all():
+        raise ValueError("Expected v1 to append the entire fixed layer last")
+    return adapter_start + first
+
+
+def _report(label, mesh, fixed_start, sides):
+    fixed = mesh.elements[fixed_start:]
+    quality = MeshQualityChecker.from_arrays(mesh.nodes, fixed).calculate_scaled_jacobian()
+    print(f"{label}   {len(fixed)} fixed-layer Quad4   min scaled Jacobian {quality.values.min():.4f}")
     for side, links in sides.items():
+        if not len(links):
+            print(f"  {side:6s}  no direct full-height edges")
+            continue
         tangent = 0 if side in ("top", "bottom") else 1
         delta = np.abs(links[:, 0] - links[:, 1])
         angles = np.degrees(np.arctan2(delta[:, tangent], delta[:, 1 - tangent]))
         print(f"  {side:6s}  max offset {delta[:, tangent].max():7.1f}  "
-              f"max angle {angles.max():5.1f} deg  above 45 deg {sum(angles > 45)}/{len(angles)}")
+              f"P95 angle {np.percentile(angles, 95):5.1f} deg  max angle {angles.max():5.1f} deg  "
+              f"above 45 deg {sum(angles > 45)}/{len(angles)}")
 
 
-def save_plot(path, cases, window, top_y):
+def save_plot(path, cases, window, top_y, labels=("Baseline", "Refined")):
     """Compare actual top-side mesh edges in a common, equal-scale viewport."""
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.collections import LineCollection, PolyCollection
@@ -112,7 +134,7 @@ def save_plot(path, cases, window, top_y):
         outer_x = links[:, 1, 0]
         keep = (outer_x >= lo - 1e-6) & (outer_x <= hi + 1e-6)
         selected.append(links[keep])
-    points = np.concatenate(selected).reshape(-1, 2)
+    points = np.vstack([[[lo, top_y], [hi, top_y]], *(links.reshape(-1, 2) for links in selected)])
     xmin = min(lo, points[:, 0].min())
     xmax = max(hi, points[:, 0].max())
     pad = 0.06 * (xmax - xmin)
@@ -123,7 +145,7 @@ def save_plot(path, cases, window, top_y):
     FigureCanvasAgg(fig)
     baseline, dense, drift = fig.subplots(3, height_ratios=(1, 1, 0.9))
     for axis, (mesh, _), links, label, color in zip(
-        (baseline, dense), cases, selected, ("Baseline", "Refined"), ("#37678a", "#ac451e")
+        (baseline, dense), cases, selected, labels, ("#37678a", "#ac451e")
     ):
         cells = mesh.nodes[mesh.elements, :2]
         visible = ((cells.max(axis=1) >= (xlim[0], ylim[0])) &
@@ -137,7 +159,7 @@ def save_plot(path, cases, window, top_y):
         drift.plot(links[:, 1, 0], links[:, 0, 0] - links[:, 1, 0], ".-",
                    color=color, label=label)
     dense.plot([lo, hi], [top_y, top_y], color="#ac451e", linewidth=2.2)
-    dense.set_title("Refined mesh   ·   12 × 370 along the outer boundary",
+    dense.set_title(f"{labels[1]} mesh   ·   12 × 370 along the outer boundary",
                     loc="left", weight="bold")
     drift.axhline(0, color="#77818b", linewidth=0.7, zorder=0)
     drift.set(xlabel="Outer node x", ylabel="Inner x − outer x")
@@ -150,6 +172,8 @@ def save_plot(path, cases, window, top_y):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plot", type=Path, help="Save a top-side comparison image.")
+    parser.add_argument("--save-refined", type=Path, help="Save the refined mesh as a NumPy archive.")
+    parser.add_argument("--compare-refined", type=Path, help="Compare a previous refined mesh with this run.")
     args = parser.parse_args()
 
     cow = v1.get_cow_mesh()
@@ -164,19 +188,41 @@ def main():
     ring, window = _refined_ring(grid, bounds)
     dense = v1.merge_by_adapter(cow, ring)
     cases = []
-    for label, mesh, non_cow in (("Baseline", baseline, grid), ("Refined", dense, ring)):
-        links = _cross_edges(mesh, cow.element_count + non_cow.element_count, cow_bounds, bounds)
-        _report(label, links)
+    inputs = [("Baseline", baseline, cow.element_count + grid.element_count),
+              ("Refined", dense, cow.element_count + ring.element_count)]
+    if args.compare_refined:
+        with np.load(args.compare_refined, allow_pickle=False) as ref:
+            previous = Mesh2D(ref["nodes"], ref["elements"])
+            previous_start = int(ref["adapter_start"])
+        old_first = _fixed_start(previous, previous_start, cow_bounds)
+        new_first = _fixed_start(dense, inputs[1][2], cow_bounds)
+        prefix = previous.elements[:old_first]
+        if not np.array_equal(prefix, dense.elements[:new_first]):
+            raise ValueError("Comparison requires identical COW, non-COW and first-layer elements")
+        ids = np.unique(prefix)
+        if not np.array_equal(previous.nodes[ids], dense.nodes[ids]):
+            raise ValueError("Comparison requires identical input node coordinates")
+        inputs = [("Previous", previous, previous_start), ("Current", dense, inputs[1][2])]
+    if args.save_refined:
+        args.save_refined.parent.mkdir(parents=True, exist_ok=True)
+        with args.save_refined.open("wb") as file:
+            np.savez_compressed(file, nodes=dense.nodes, elements=dense.elements, adapter_start=inputs[1][2])
+    for label, mesh, adapter_start in inputs:
+        fixed_start = _fixed_start(mesh, adapter_start, cow_bounds)
+        links = _cross_edges(mesh, fixed_start, cow_bounds, bounds)
+        _report(label, mesh, fixed_start, links)
         cases.append((mesh, links))
 
-    top = cases[-1][1]["top"]
-    in_run = top[(top[:, 1, 0] >= window[0]) & (top[:, 1, 0] <= window[1])]
-    print("Top-right run, ordered by increasing outer x")
-    print("  outer x        ", np.round(in_run[:, 1, 0]).astype(int).tolist())
-    print("  inner x - outer x", np.round(in_run[:, 0, 0] - in_run[:, 1, 0]).astype(int).tolist())
+    labels = tuple(case[0] for case in inputs)
+    for label, (_, sides) in zip(labels, cases):
+        top = sides["top"]
+        in_run = top[(top[:, 1, 0] >= window[0]) & (top[:, 1, 0] <= window[1])]
+        print(f"{label} in top-right window, ordered by increasing outer x")
+        print("  outer x          ", np.round(in_run[:, 1, 0]).astype(int).tolist())
+        print("  inner x - outer x", np.round(in_run[:, 0, 0] - in_run[:, 1, 0]).astype(int).tolist())
     if args.plot:
         args.plot.parent.mkdir(parents=True, exist_ok=True)
-        save_plot(args.plot, cases, window, bounds[1, 1])
+        save_plot(args.plot, cases, window, bounds[1, 1], labels)
 
 
 if __name__ == "__main__":

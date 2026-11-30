@@ -2,15 +2,17 @@
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import replace
 from math import isclose, sqrt
 
 import numpy as np
 
 from .corners import plan_corner
+from .fixed import _bridge_score, patch_min_scaled_jacobian, rematch_allowance, rematch_fixed, rematch_needed
 from .line import plan_line
 from .sampling import validate_spacing
 from ..._quality import quad_shape
-from .strip import alignment_metrics
+from .strip import _frame, alignment_metrics
 from .._geometry import resolved_quad_turns
 from .._planning.mapping import dense_angle
 from .._limits import ElementLimitExceeded, check_element_limit, preflight_element_limit
@@ -83,7 +85,7 @@ def solve_section_ring(sections, states, candidates):
                     info = patch.diagnostics
                     splits, peak = peaks[left]
                     score = (splits + ("parity_split_index" in info),
-                             max(peak, info.get("max_alignment_angle", 0.0)))
+                             max(peak, info.get("fixed_bridge_angle", info.get("max_alignment_angle", 0.0))))
                     following[right] = min(following.get(right, unreachable), score)
             peaks = following
         optimum = min(optimum, peaks.get(initial, unreachable))
@@ -100,13 +102,15 @@ def solve_section_ring(sections, states, candidates):
         for options in candidates:
             following, previous = {}, {}
             for (left, right), patch in sorted(options.items()):
-                angle = patch.diagnostics.get("max_alignment_angle", 0.0)
+                info = patch.diagnostics
+                angle = info.get("fixed_bridge_angle", info.get("max_alignment_angle", 0.0))
                 if left not in current or (angle > peak_limit and not isclose(
                         angle, peak_limit, rel_tol=_SCORE_EPS, abs_tol=np.degrees(_SCORE_EPS))):
                     continue
                 splits, alignment, error, quality = current[left]
-                score = (splits + ("parity_split_index" in patch.diagnostics),
-                         alignment + getattr(patch, "alignment_error", 0.0),
+                shear = info.get("fixed_bridge_mean_squared_shear", getattr(patch, "alignment_error", 0.0))
+                score = (splits + ("parity_split_index" in info),
+                         alignment + shear,
                          error + patch.size_error, max(quality, patch.quality))
                 if right not in following or _prefer_ring_cost(score, following[right]):
                     following[right], previous[right] = score, left
@@ -153,11 +157,145 @@ def _corner_validator(data):
     return validate
 
 
+def _cheapest_fixed_ring(original, proposals):
+    """Find a minimum-cell closed combination of the actual constructed options."""
+    options = []
+    for old, new in zip(original, proposals):
+        options.append({pair: min((patch, old[pair]), key=lambda p: len(p.quads))
+                        for pair, patch in new.items()})
+    best_count = float("inf")
+    best_choice = None
+    for start in sorted({left for left, _ in options[0]}):
+        counts = {start: 0}
+        parents = []
+        for section_options in options:
+            following, preceding = {}, {}
+            for (left, right), patch in sorted(section_options.items()):
+                if left in counts:
+                    count = counts[left] + len(patch.quads)
+                    if count < following.get(right, float("inf")):
+                        following[right], preceding[right] = count, left
+            counts = following
+            parents.append(preceding)
+        if counts.get(start, float("inf")) < best_count:
+            best_count = counts[start]
+            right = start
+            path = []
+            for preceding in reversed(parents):
+                left = preceding[right]
+                path.append((left, right))
+                right = left
+            best_choice = tuple(reversed(path))
+    return options, best_choice, best_count
+
+
+def _score_fixed_options(sections, options, tol):
+    """Use consistent physical bridge metrics in every state of a rematched ring."""
+    scored = list(options)
+    for i, section in enumerate(sections):
+        if section.kind != "LINE":
+            continue
+        scored[i] = options[i].copy()
+        for pair, patch in options[i].items():
+            if "fixed_bridge_angle" in patch.diagnostics:
+                continue
+            # These scores are private to seam selection. Cut diagnostics and
+            # previously cached conforming options retain their own meanings.
+            trial = replace(patch, diagnostics=patch.diagnostics.copy())
+            source, outer = _frame(trial.nodes[trial.source_ids], trial.nodes[trial.outer_ids])
+            peak, _, _, _ = _bridge_score(trial, source, outer, tol)
+            if not np.isfinite(peak):
+                # No interior spanning edge to measure. Use the worst cell
+                # corner's deviation from 90 degrees as the shape penalty.
+                jacobian = np.clip(patch_min_scaled_jacobian(patch), np.finfo(float).tiny, 1.)
+                trial.diagnostics["max_alignment_angle"] = float(np.degrees(np.arccos(jacobian)))
+                trial.alignment_error = max(0., (1. / jacobian) ** 2 - 1.)
+            scored[i][pair] = trial
+    return scored
+
+
+def _rematch_fixed_ring(sections, states, candidates, selected, line_stats, pending, tol, limit):
+    """Distribute the fixed layer's growth allowance among LINEs with movable pairings."""
+    original = [options[pair] for options, pair in zip(candidates, selected)]
+    counts = [len(patch.quads) for patch in original]
+    count = sum(counts)
+    allowance = rematch_allowance(count)
+    budget = count + allowance
+    tight = limit is not None and limit < budget
+    if tight:
+        budget = limit
+    # Every alternative sharing a section competes for the same allowance.
+    # Give more of the remaining cells to larger tangential errors.
+    weights = np.array([max(1., original[i].diagnostics["max_connector_shear"]) for i in pending])
+    extra = max(0, budget - count)
+    shares = extra * (weights / np.sum(weights))
+    slots = np.floor(shares).astype(int)
+    remaining = extra - sum(slots)
+    slots[np.argsort(slots - shares, kind="stable")[:remaining]] += 1
+
+    proposals = list(candidates)
+    changed = False
+    if tight:
+        minima = [min(len(patch.quads) for patch in options.values()) for options in candidates]
+        minimum_total = sum(minima)
+    for (i, (pairs, cache)), share in zip(pending.items(), slots):
+        proposals[i] = candidates[i].copy()
+        patch_budget = counts[i] + int(share)
+        if tight:
+            # Another seam state can make corners and neighboring LINEs cheaper.
+            patch_budget = min(budget, max(patch_budget, budget - (minimum_total - minima[i])))
+        section_id = sections[i].id
+        # Trial diagnostics and options must not modify a cached baseline.
+        stats = line_stats[section_id] = line_stats[section_id].copy()
+        for pair in pairs:
+            incumbent = candidates[i][pair]
+            trial = replace(incumbent, diagnostics=incumbent.diagnostics.copy())
+            improved = rematch_fixed(trial, tol, cache, stats, patch_budget)
+            proposals[i][pair] = improved
+            changed |= improved is not trial
+    if not changed and count <= budget:
+        return candidates, selected, False
+
+    choice = solve_section_ring(sections, states, _score_fixed_options(sections, proposals, tol))
+    if sum(len(options[pair].quads) for options, pair in zip(proposals, choice)) > budget:
+        # A different seam state can increase the cost of adjacent corners.
+        # The original state chain also has the individual bounded upgrades.
+        choice = selected
+        if sum(len(options[pair].quads) for options, pair in zip(proposals, choice)) > budget:
+            if count <= budget:
+                return candidates, selected, False
+            proposals, choice, cheapest = _cheapest_fixed_ring(candidates, proposals)
+            if cheapest > budget:
+                return candidates, selected, False
+    if choice != selected and count <= budget:
+        previous_jacobian = min(patch_min_scaled_jacobian(patch) for patch in original)
+        new_jacobian = min(patch_min_scaled_jacobian(options[pair]) for options, pair in zip(proposals, choice))
+        if new_jacobian + _SCORE_EPS < previous_jacobian:
+            choice = selected
+            if sum(len(options[pair].quads) for options, pair in zip(proposals, choice)) > budget:
+                return candidates, selected, False
+    used = any(options[pair].quads is not old.quads for options, pair, old in zip(proposals, choice, original))
+    return proposals, choice, used
+
+
 def fill_sections(nodes, plan, data, *, element_offset=0):
     """Stage a layer; no caller-owned mesh data is changed during candidate search."""
     tol, h = data["tol"], data["h"]
     limit = data.get("max_added_elements")
     fixed_outer_boundary = data.get("fixed_outer_boundary", False)
+    rematch = fixed_outer_boundary and not data.get("_skip_fixed_rematch", False)
+    pending = {}
+    frozen_pairs = data.get("_frozen_seam_pairs", {})
+
+    def queue_fixed_line(index, section, options, sampling_cache):
+        if rematch and section.kind == "LINE":
+            frozen = frozen_pairs.get(index)
+            pairs = [pair for pair, patch in options.items()
+                     if (frozen is None or pair == frozen) and rematch_needed(patch, tol)]
+            if pairs:
+                # Retain the existing unit cache only for sections that need another build.
+                pending[index] = (pairs, sampling_cache.get("unit_geometry", {}))
+
     validate_corner = _corner_validator(data)
     dense_section_ids = {record["section_id"] for record in plan.diagnostics["dense_sections"]}
     expanded_seams = {r["seam_id"] for r in plan.diagnostics["dense_mappings"]
@@ -175,7 +313,7 @@ def fill_sections(nodes, plan, data, *, element_offset=0):
     # One selection can try several reservations on the same frozen layer.
     # Keep the unchanged sections' seam-state options for the cyclic solver.
     option_cache = data.get("_section_option_cache")
-    for section in plan.sections:
+    for index, section in enumerate(plan.sections):
         source_chains = tuple(nodes[np.asarray(chain, dtype=int)] for chain in section.source_chains)
         outer = _xyz(section.outer_boundary)
         options = {}
@@ -202,6 +340,7 @@ def fill_sections(nodes, plan, data, *, element_offset=0):
                 if stats is not None:
                     line_stats[section.id] = stats
                 candidates.append(options)
+                queue_fixed_line(index, section, options, sampling_cache)
                 continue
         for left_count, left in states[section.left_seam].items():
             for right_count, right in states[section.right_seam].items():
@@ -220,6 +359,7 @@ def fill_sections(nodes, plan, data, *, element_offset=0):
                                             proportional_cuts=widened,
                                             allow_parity_split=(section.left_seam in dense_seams or
                                                                 section.right_seam in dense_seams),
+                                            _defer_fixed_rematch=fixed_outer_boundary,
                                             _sampling_cache=sampling_cache)
                     else:
                         corner = np.r_[plan.front[section.corner], 0.0]
@@ -250,8 +390,11 @@ def fill_sections(nodes, plan, data, *, element_offset=0):
                     rejected.append(f"{left_count}/{right_count}: {error}")
                 finally:
                     if section.kind == "LINE":
-                        for key in ("unit_trial_count", "local_repair_count", "outer_count_attempts", "direct_quad_count"):
-                            line_stats[section.id][key] += attempt_stats.get(key, 0)
+                        stats = line_stats[section.id]
+                        for key in ("unit_trial_count", "local_repair_count", "outer_count_attempts",
+                                    "direct_quad_count", "fixed_pair_states"):
+                            if key in attempt_stats:
+                                stats[key] = stats.get(key, 0) + attempt_stats[key]
         if not options:
             if section_limit_errors:
                 raise section_limit_errors[0]
@@ -266,18 +409,30 @@ def fill_sections(nodes, plan, data, *, element_offset=0):
                                  pattern_ids=section.pattern_ids, causes=sorted(set(rejected)),
                                  **line_stats.get(section.id, {}))
         candidates.append(options)
+        queue_fixed_line(index, section, options, sampling_cache)
         if option_cache is not None and not section_limit_errors:
             option_cache[cache_key] = options, line_stats.get(section.id)
         limit_errors.extend(section_limit_errors)
     try:
         eligible = candidates.copy()
-        for i, pair in data.get("_frozen_seam_pairs", {}).items():
+        for i, pair in frozen_pairs.items():
             eligible[i] = {pair: candidates[i][pair]} if pair in candidates[i] else {}
         selected = solve_section_ring(plan.sections, states, eligible)
     except QuadLayerError as error:
         if error.code == "unmeshable_seam_assignment" and limit_errors:
             raise limit_errors[0]
         raise
+    fixed_rematched = False
+    if pending:
+        choices, selected, fixed_rematched = _rematch_fixed_ring(
+            plan.sections, states, eligible, selected, line_stats, pending, tol, limit)
+        # Keep diagnostic coverage of all feasible states for a frozen seam.
+        for i in frozen_pairs:
+            choices[i] = {**candidates[i], **choices[i]}
+        candidates = choices
+        pending.clear()
+    if rematch:
+        data["_selected_fixed_rematch"] = fixed_rematched
     added_elements = sum(len(options[pair].quads) for options, pair in zip(candidates, selected))
     check_element_limit(added_elements, limit, stage="selected_layer")
     source_ids = np.unique(data["frozen"])
@@ -386,6 +541,9 @@ def fill_sections(nodes, plan, data, *, element_offset=0):
                    "line_unit_trial_count": sum(s["unit_trial_count"] for s in line_stats.values()),
                    "line_direct_quad_count": sum(s["direct_quad_count"] for s in line_stats.values()),
                    "line_local_repair_count": sum(s["local_repair_count"] for s in line_stats.values())}
+    if fixed_outer_boundary:
+        diagnostics.update(fixed_rematched=fixed_rematched,
+                           line_fixed_pair_states=sum(s.get("fixed_pair_states", 0) for s in line_stats.values()))
     return result_nodes, result_quads, outline, diagnostics
 
 

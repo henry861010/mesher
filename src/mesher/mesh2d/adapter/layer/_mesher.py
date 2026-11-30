@@ -244,10 +244,19 @@ def _build_section_trial(mesh, plan, data):
     working = data["_source_mesh"]
     local_nodes = working.nodes.copy()
     local_nodes[:, :2] = data["xy"]
-    nodes, quads, outline, registry = fill_sections(
-        local_nodes, plan, data, element_offset=len(working.elements))
-    world = _world_nodes(nodes, working, data)
-    all_quads = _certify_layer(mesh, plan, data, nodes, world, quads, outline, registry)
+    if data["fixed_outer_boundary"]:
+        data = dict(data, _selected_fixed_rematch=False)
+    try:
+        nodes, quads, outline, registry = fill_sections(
+            local_nodes, plan, data, element_offset=len(working.elements))
+        world = _world_nodes(nodes, working, data)
+        all_quads = _certify_layer(mesh, plan, data, nodes, world, quads, outline, registry)
+    except (GeometryToleranceError, QuadLayerError):
+        # Local candidates are optional. The original shared-seam ring may
+        # still certify when a rematched interior fails in world coordinates.
+        if not data.get("_selected_fixed_rematch"):
+            raise
+        return _build_section_trial(mesh, plan, dict(data, _skip_fixed_rematch=True))
     return _SectionTrial(nodes, world, quads, outline, registry, all_quads)
 
 

@@ -9,6 +9,7 @@ import numpy as np
 from .._limits import ElementLimitExceeded, check_element_limit, section_element_lower_bound
 from .._line_policy import DEFAULT_MAX_TRANSITION_COUNT, validate_line_parameters
 from .aligned import plan_resampled, proportional_front
+from .fixed import local_fixed_patch, rematch_allowance, rematch_fixed, rematch_needed
 from .sampling import LineSampling
 from .strip import build_strip, fixed_cut_plans
 from .sublayers import build_sublayers
@@ -28,7 +29,8 @@ def plan_line(source: np.ndarray, outer: np.ndarray, left: np.ndarray,
               dense_sublayers: bool = False,
               proportional_cuts: bool = False,
               allow_parity_split: bool = False,
-              _sampling_cache: dict | None = None) -> list[SectionPatch]:
+              _sampling_cache: dict | None = None,
+              _defer_fixed_rematch: bool = False) -> list[SectionPatch]:
     """Build bounded alternatives for one pair of prescribed section seams.
 
     Fixed fronts supply exact vertices. Resampleable fronts supply mandatory
@@ -73,6 +75,11 @@ def plan_line(source: np.ndarray, outer: np.ndarray, left: np.ndarray,
         options = strips(source, outer, left, right, cache=cache, max_added_elements=max_added_elements)
     candidates = []
     for patch in options:
+        if fixed_outer_boundary and not dense_sublayers and not _defer_fixed_rematch and rematch_needed(patch, tol):
+            budget = len(patch.quads) + rematch_allowance(len(patch.quads))
+            if max_added_elements is not None:
+                budget = min(budget, max_added_elements)
+            patch = rematch_fixed(patch, tol, cache["unit_geometry"], stats, budget)
         candidates.append(patch)
         if best_only:
             break
@@ -110,7 +117,10 @@ def _strip_candidates(source, outer, left, right, *, h, tol, cap, min_ratio, max
     build_cache = cache.setdefault("unit_geometry", {})
     yielded = False
     limit_error = None
+    last_fixed_plan = None
     for front, cuts in plans:
+        if fixed_outer_boundary:
+            last_fixed_plan = cuts
         stats["outer_count_attempts"] += 1
         cut_stations = None
         if proportional_cuts:
@@ -140,5 +150,13 @@ def _strip_candidates(source, outer, left, right, *, h, tol, cap, min_ratio, max
                 patch.diagnostics["parity_split_index"] = parity_split[0]
         yielded = True
         yield patch
+    if not yielded and last_fixed_plan is not None and min(len(source), len(outer)) > 2:
+        # The two directed sweeps can both be over budget or unbuildable.
+        patch = local_fixed_patch(source, outer, left, right, last_fixed_plan, size_error,
+                                  tol, build_cache, stats, max_added_elements)
+        if patch is not None:
+            patch.diagnostics["size_band_active"] = False
+            yield patch
+            return
     if not yielded and limit_error is not None:
         raise limit_error

@@ -789,7 +789,12 @@ planner may group several segments into a local transition unit. Candidate
 layouts are compared using the angular deviation of their internal connectors
 from the outer-edge normal. A compatible set of seam states must close around
 the complete section ring. A fixed outer boundary uses its supplied nodes for
-pairing and can enforce a nonzero connector angle.
+pairing and can enforce a nonzero connector angle. Fixed LINEs consider
+projections from both rows, so a single section can change from coarsening to
+refinement where the local pitches switch. The planner checks actual transverse
+mesh edges inside the proposed units and shares an element allowance across the
+layer. The [fixed LINE benchmark](benchmarks/mesh2d/benchmark_fixed_line_pairing.py)
+compares final angles, element counts, scaled Jacobians and runtime across pitch profiles.
 
 `plan_quad_sections()` is an optional read-only preview of the section level,
 importable from `mesher.mesh2d.adapter`. It is not a required step before
@@ -875,8 +880,8 @@ assembly. The actual chosen layer is checked before global node mapping and
 again before commit. A refusal caused by the limit reports
 `QuadLayerError(code="element_limit_exceeded")`, with the limit, a known lower
 bound or actual count, and the stage. Failures leave the mesh unchanged.
-The seam solver does not search for another, smaller assignment when its chosen
-layer exceeds the budget, and the target size is never automatically increased.
+Fixed LINE rematching retains the original partitions as budget fallbacks.
+The requested target size still applies during budget checks.
 This is an output-count guard, not a time or memory guarantee: transient builder
 data and alternative candidates can exceed the final output size.
 
