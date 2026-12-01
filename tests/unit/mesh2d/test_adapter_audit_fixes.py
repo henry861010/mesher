@@ -70,9 +70,10 @@ class AuditFixTests(unittest.TestCase):
                 self.assertEqual(bool(result[0]), expected)
 
     def test_world_rounding_cannot_commit_short_edges(self):
-        mesh = square(.006, 1e9)
+        # Even an unsplit seam rounds below the strictly positive tolerance margin.
+        mesh = square(.006, 1e10)
         error = self.atomic_error(mesh, lambda: layer(mesh, [0, 3, 2, 1], .004,
-            expand_size=.00200000005, tolerance=.001, repair_slots=False))
+            expand_size=.00100000001, tolerance=.001, repair_slots=False))
         self.assertEqual(error.code, 'feature_below_resolution')
 
     def test_source_attachment_requires_one_old_owner_per_edge(self):

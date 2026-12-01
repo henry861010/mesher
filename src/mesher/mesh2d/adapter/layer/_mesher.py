@@ -25,6 +25,8 @@ from ._planning.front import (_expansion_distances, _front, _normalize_outline_o
 from ._planning.source import _fail, _prepare, _validate_old_patterns
 from ._planning.sections import partition_section_candidates
 from ._construction.sections import fill_sections, finalize_diagnostics, _quality_summary
+from ._construction.bridges import report_committed
+from ._construction.coarsening import MIN_COARSEN_GAUSS_RATIO
 from ._construction.smoothing import smooth_selected_units
 from ._types import (PreparedLayerSource, QuadLayerError, QuadLayerResult,
                      QuadSectionPlan, UnmeshableDirectQuadLayout)
@@ -177,6 +179,9 @@ def _prepare_layer_source(mesh, outline_i, element_size, pattern_lines, expand_r
                     or not np.array_equal(working.elements[:len(mesh.elements)], mesh.elements)):
                 _fail("slot repair modified original mesh data", stage="slot_repair")
             repair_diagnostics = _world_repair_diagnostics(repair.diagnostics, data)
+            for kind in ("slot_repairs", "corner_repairs"):
+                for record in repair_diagnostics[kind]:
+                    record["mouth_points"] = working.nodes[record["mouth_node_ids"], :2].tolist()
             repair_diagnostics.update(
                 repair_added_nodes=len(working.nodes) - len(mesh.nodes),
                 repair_added_elements=len(working.elements) - len(mesh.elements),
@@ -244,17 +249,25 @@ def _build_section_trial(mesh, plan, data):
     working = data["_source_mesh"]
     local_nodes = working.nodes.copy()
     local_nodes[:, :2] = data["xy"]
-    if data["fixed_outer_boundary"]:
-        data = dict(data, _selected_fixed_rematch=False)
+    data = dict(data, _selected_fixed_rematch=False, _selected_line_coarsening=False)
+    registry = None
     try:
         nodes, quads, outline, registry = fill_sections(
             local_nodes, plan, data, element_offset=len(working.elements))
         world = _world_nodes(nodes, working, data)
         all_quads = _certify_layer(mesh, plan, data, nodes, world, quads, outline, registry)
+        if data["_selected_line_coarsening"] and "join_anchors" in data:
+            from .._lookahead import validate_reserved_samples
+            validate_reserved_samples(data["join_anchors"] * data["scale"] + data["origin"],
+                                      world[:, :2], quads, [i for chain in outline for i in chain[:-1]],
+                                      data["tolerance"])
     except (GeometryToleranceError, QuadLayerError):
+        if data["_selected_line_coarsening"]:
+            # Re-select the original ring with its normal rematching policy.
+            return _build_section_trial(mesh, plan, dict(data, line_coarsen_depths=()))
         # Local candidates are optional. The original shared-seam ring may
         # still certify when a rematched interior fails in world coordinates.
-        if not data.get("_selected_fixed_rematch"):
+        if registry is None or not data.get("_selected_fixed_rematch"):
             raise
         return _build_section_trial(mesh, plan, dict(data, _skip_fixed_rematch=True))
     return _SectionTrial(nodes, world, quads, outline, registry, all_quads)
@@ -408,6 +421,13 @@ def _prepare_plan(mesh, outline_i, element_size, pattern_lines, expand_ratio, to
             data[key] = prior[key].copy()
         if prior.get("join_anchors"):
             data["join_anchors"] = (np.asarray(prior["join_anchors"]) - data["origin"]) / data["scale"]
+        if prior.get("line_coarsen_depths") and not fixed_outer_boundary:
+            origin, scale = data["origin"], data["scale"]
+            data["line_coarsen_depths"] = [
+                (axis, (support - origin[1 - axis]) / scale, (lo - origin[axis]) / scale,
+                 (hi - origin[axis]) / scale, depth / scale)
+                for axis, support, lo, hi, depth in prior["line_coarsen_depths"]
+            ]
         if prior.get("join_row_guides"):
             data["join_row_guides"] = prior["join_row_guides"]
         target = None if outline_o is None else _normalize_outline_o(outline_o, data)
@@ -493,6 +513,7 @@ def _prepare_plan(mesh, outline_i, element_size, pattern_lines, expand_ratio, to
                      diagnostics={**result.diagnostics, **repair_diagnostics,
                                   "geometry_tolerance": data["tolerance"].absolute,
                                   "min_expand_ratio": data["min_expand_ratio"],
+                                  "snapped_patterns": data["snapped"].copy(),
                                   "numerical_error_budget": {
                                       "normalized_length": data["numeric_tol"],
                                       "world_length": data["numeric_tol"] * data["scale"],
@@ -618,9 +639,10 @@ def generate_layer_adaptive_mesh(mesh: Mesh2D, outline_i: ArrayLike, element_siz
     is to the left of each directed edge. ``expand_size=None`` uses
     ``element_size`` as the expansion baseline. A finite positive ``expand_size``
     sets that baseline independently in world length units, while ``element_size``
-    continues to control mesh sizing. A parallel pattern within
-    ``baseline * expand_ratio`` determines that whole edge's expansion;
-    otherwise the expansion is the baseline.
+    continues to control mesh sizing. Each side searches up to and including
+    ``baseline * expand_ratio`` for a visible parallel pattern. Convex corners
+    also search both reaches together, so two finite guides can snap adjacent
+    sides to their shared endpoint. A side without a guide advances one baseline.
 
     ``min_expand_ratio=None`` or zero keeps nearest-guide snapping. With a
     finite positive value, the nearest reachable guide becomes an interior
@@ -693,8 +715,8 @@ def generate_layer_adaptive_mesh(mesh: Mesh2D, outline_i: ArrayLike, element_siz
     The default is one million, and equality is allowed. A count-only preflight
     and actual candidate/layer checks raise ``element_limit_exceeded`` before
     committing an oversized result. Trials do not consume cumulative budget.
-    The solver does not search for a smaller assignment if its selected layer
-    exceeds the limit. This is not a memory or execution-time guarantee.
+    Sections share this budget. The solver can trade an additional cell on
+    one side for a cheaper partition elsewhere.
 
     ``max_transition_count`` is a positive Python or NumPy integer, default 20.
     Each output segment in a resampled strip may receive at most this many
@@ -713,7 +735,10 @@ def generate_layer_adaptive_mesh(mesh: Mesh2D, outline_i: ArrayLike, element_siz
     These constraints do not change layer thickness, source edges, corner
     sections, or repair interiors. LINE units favor normal projections of their
     source nodes and share single full-height edges. The first and last units
-    absorb the exact endpoint seam chains.
+    absorb the exact endpoint seam chains. The ring solver orders constructed
+    alternatives by worst physical bridge angle, aggregate squared shear,
+    minimum corner scaled Jacobian, and count. The layer and LINE section
+    diagnostics report final bridge angles and node IDs under ``line_bridges``.
 
     The ordinary section planner reserves corners before straight LINEs. When
     adjacent reservations collide or leave a short optional outer interval, it
@@ -920,6 +945,20 @@ def _certify_layer(mesh, plan, data, nodes, world_nodes, quads, result_outline, 
         if plan.front_anchors is None:
             finalize_diagnostics(world_nodes, nodes, quads, registry_diagnostics, plan, data,
                                  element_offset=len(working.elements))
+        for record in registry_diagnostics.get("line_coarsenings", ()):
+            cells = []
+            for section_id in record["section_ids"]:
+                section = registry_diagnostics["section_details"][section_id]
+                start = section["element_start"] - working.element_count
+                end = section["element_end"] - working.element_count
+                cells.append(quads[start:end])
+            ratio = float(_quad_jacobian_ratios(world_nodes[np.vstack(cells), :2], "gauss").min())
+            if ratio < MIN_COARSEN_GAUSS_RATIO:
+                raise QuadLayerError("coarsened LINE pair fails the Gauss Jacobian ratio after smoothing",
+                                     code="invalid_line_coarsening", section_ids=record["section_ids"])
+            record["min_gauss_jacobian_ratio"] = ratio
+        report_committed(world_nodes, quads, registry_diagnostics, len(working.elements),
+                         fixed_outer_boundary=fixed_outer_boundary)
     except QuadLayerError as error:
         error.context.setdefault("stage", "final_validation")
         raise

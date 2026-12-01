@@ -2,6 +2,7 @@
 
 import unittest
 from itertools import combinations
+from pathlib import Path
 from unittest.mock import patch as mock_patch
 
 import numpy as np
@@ -85,6 +86,52 @@ def _rectangle(x, y, top, bottom, vertical):
 
 
 class FixedLineRemappingTests(unittest.TestCase):
+    def test_mm2_frozen_first_layer_and_12x370_fixed_front(self):
+        # Synthetic v1 reproducer, with only the old cells incident on either
+        # interface kept. Rebuilds the fixed stage through its public entry.
+        path = Path(__file__).with_name("data") / "mm2_12x370_fixed.npz"
+        with np.load(path, allow_pickle=False) as data:
+            nodes, cells, source, target = (data[key] for key in ("nodes", "elements", "source", "target"))
+        for limit in (None, 545):
+            with self.subTest(limit=limit):
+                mesh = Mesh2D(nodes.copy(), cells.copy())
+                budget = {} if limit is None else {"max_added_elements": limit}
+                result = generate_layer_adaptive_mesh(mesh, source, 1000., outline_o=target,
+                                                      fixed_outer_boundary=True, **budget)
+                np.testing.assert_array_equal(mesh.nodes[:len(nodes)], nodes)
+                np.testing.assert_array_equal(mesh.elements[:len(cells)], cells)
+                def edges(loop):
+                    return set(tuple(sorted(edge)) for edge in zip(loop, np.roll(loop, -1)))
+                self.assertEqual(edges(result.outline), edges(target))
+                diagnostic = result.diagnostics
+                if limit is not None:
+                    self.assertLessEqual(diagnostic["added_elements"], limit)
+                angles = []
+                for s in diagnostic["section_details"]:
+                    if s["kind"] != "LINE":
+                        continue
+                    rows = s["source_chains"][0], s["outer_ids"]
+                    q = mesh.elements[s["element_start"]:s["element_end"]]
+                    links = _bridges(mesh.nodes, q, *rows)
+                    axis = int(np.argmax(np.ptp(mesh.nodes[rows[1], :2], axis=0)))
+                    disp = abs(links[:, 1] - links[:, 0])
+                    deg = np.degrees(np.arctan2(disp[:, axis], disp[:, 1-axis]))
+                    self.assertLessEqual(deg.max(), 50.)
+                    self.assertAlmostEqual(s["line_bridges"]["max_deg"], deg.max())
+                    angles.append(deg)
+                self.assertEqual(len(angles), 4)
+                deg = np.concatenate(angles)
+                stats = diagnostic["line_bridges"]
+                self.assertEqual(stats["edge_count"], len(deg))
+                self.assertEqual(stats["above_45"], int(np.count_nonzero(deg > 45.)))
+                self.assertAlmostEqual(stats["p95_deg"], np.percentile(deg, 95))
+                self.assertAlmostEqual(stats["max_deg"], max(deg))
+                self.assertGreater(stats["min_scaled_jacobian"], 0.)
+                xy = mesh.nodes[stats["worst_edge"], :2]
+                np.testing.assert_array_equal(xy, stats["worst_edge_xy"])
+                delta = abs(xy[0] - xy[1])
+                self.assertAlmostEqual(max(deg), np.degrees(np.arctan2(max(delta), min(delta))))
+
     def test_local_grouping_fits_when_directional_strips_exceed_the_cap(self):
         inner = np.array([2., 5., 1., 5., 5.])
         outer = np.array([2., 3., 5., 1., 5., 5., 2., 5., 5.])

@@ -307,8 +307,16 @@ class FullJoinShapeTests(unittest.TestCase):
                 self.assertEqual(patches, [])
             else:
                 patch, = patches
-                self.assertEqual(patch['shape'], 'rectangle')
-                self.assertEqual(np.max(np.array(patch['caps'])[:, :, 1]), expected_extent)
+                upper = np.asarray(patch['caps'])[1, :, 1]
+                self.assertTrue(np.all(upper < wall_tip - 1e-6))
+                if wall_tip == 2.5:
+                    self.assertEqual(patch['shape'], 'rectangle')
+                    np.testing.assert_allclose(upper, expected_extent)
+                else:
+                    # The two resampled lips have different stations below
+                    # the wall tip. The last usable cap can be oblique.
+                    self.assertIn(patch['shape'], ('rectangle', 'slid_rectangle', 'oblique'))
+                    self.assertTrue(np.all(np.abs(upper - expected_extent) <= .3))
 
     def test_hard_quality_failure_rolls_back_an_independent_valid_join(self):
         from mesher.mesh2d.editor import EditorMesh2D

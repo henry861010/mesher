@@ -124,6 +124,10 @@ assert result.diagnostics['added_elements'] > 0
 自動擴展時，基準長度為 `expand_size`，若為 `None` 則取 `element_size`。
 每一側從來源邊沿法向尋找最近的可見平行 pattern，搜尋距離上限為 `基準長度 × expand_ratio`，含等於上限。沒有遮擋時，吸附作用於整條邏輯邊。局部受阻時，完整入口依可見區段分別推進。
 
+在凸角，相鄰兩條邊也會搜尋兩側距離上限所形成的矩形。如果右上方兩段有限線形成 L，且交點可見，上邊可貼齊水平線，右邊可同時貼齊垂直線。例如基準長度為 1、`expand_ratio=2`，交點在右方及上方各 1.5 時，兩側都推進 1.5。單獨一段線也能影響與它平行的那一邊，前提是最終外框能碰到線段。轉角發現的近線同樣套用下列跳線門檻。
+
+多段線競爭時，會核對兩邊最後能碰到的有限線段。若所有整邊位置組合都與吸附或跳線條件衝突，`unsupported_pattern_layout` 會在 `expansion` 階段列出 `source_edges` 和 `pattern_ids`。
+
 三個 adapter API 都接受 `min_expand_ratio`。省略、`None` 或 `0` 時，直接吸附搜尋範圍內最近的 pattern。正值啟用跳線，門檻為 `element_size × min_expand_ratio`。若最近的 pattern 距目前起點小於門檻，將它保留為內部網格邊，從該線以相同搜尋距離再找一次。遇到距離大於或等於門檻的線就貼齊。任一次搜尋落空，就從當次起點推進一個基準長度。
 
 例如下列設定的基準長度為 1000、門檻為 500。若只有距來源 50、480 的兩條平行線，先後遇到的間距為 50、430，兩條線都會跳過。接著從 480 搜尋落空，前緣位於 1480。其餘側面依自己的 pattern 與擴展基準決定位置。
@@ -141,7 +145,7 @@ aspect = result.diagnostics["quality"]["max_aspect_ratio"]
 
 有限硬線只接受投影完整落在線段上的來源邊。固定外框須與既有節點配對。未對齊的必留節點、硬線交點、錯位端點的共用接線或互相重疊的轉角會限制可直接映射的範圍。這些局部區域由受限分面器接合，保留指定節點和硬線。受限取樣仍可依帶寬 `d` 使用 `min(element_size, d / min_expand_ratio)` 作為局部目標。指定 `outline_o` 時，各側的 `narrow_bands` 記錄 `guide_offsets`、`target_width` 和 `available_width`。預覽的 `front_anchors` 提供最外圈的必要接點。
 
-`generate_full_adaptive_mesh` 在所有 `min_expand_ratio` 設定下都處理接觸。推進只能使用當層的可填空間，到達實體外框或已填區域就停止。搜尋平行 pattern 時，只計入前緣能沿法向抵達的部分。通道內的硬線仍須由網格邊覆蓋。
+`generate_full_adaptive_mesh` 在所有 `min_expand_ratio` 設定下都處理接觸。推進只能使用當層的可填空間，到達實體外框或已填區域就停止。直邊沿法向判斷可見性，凸角則從兩邊的共同角點判斷線段的可見部分。通道內的硬線仍須由網格邊覆蓋。局部接觸的 `edge_expansion` 和 `snapped_patterns` 依 `edge_widths` 中各側的 `widths` 區段順序記錄，提前被擋住的區段以 `None` 表示吸附結果。
 
 假設指定尺寸為 `[25, 125, 150]`。完成 25 後，若 A、B 的 125 前緣將相交，建網器先用 25 填兩區之間的空隙，保留兩側已完成的節點、邊及元素。A、B 合為一個前緣後，重新檢查該層的碰撞，再由一般 layer adaptive 建立 125 層，下一層才使用 150。若重新檢查時遇到 C，就依新前緣處理下一次合併。遠處區域依各自的前緣正常建層。
 
@@ -169,10 +173,14 @@ aspect = result.diagnostics["quality"]["max_aspect_ratio"]
 已存在的相鄰必要接點若比下限更近，保留為一段並記錄例外，轉接數量上限仍適用。
 這些規則不限制 corner、repair 內部或每一條內部元素邊的長度。
 
-固定外框的 LINE 依兩側既有節點的位置選擇局部配對。同一條邊可以先用一個內圈間隔銜接多個外圈間隔，再反向銜接。
-當原配對越過更近的可用點時，搜尋會從兩圈的法向投影建立候選，保留節點順序與接縫奇偶，並比較實際 Quad4 中跨越兩圈的邊。
-各 LINE 共用整個固定層的格數額度。原配對可建網時，重新配對最多增加該層格數的 15%（無條件捨去），小網格至少保留 4 格的調整額度。
-呼叫端的 `max_added_elements` 仍是硬上限。邊界點的位置、轉接區寬度與接縫都會影響可達偏角。
+固定外框沿用原節點，可取樣外框沿用既有取樣器允許的間距、必要接點與轉接倍率。
+兩種模式都從兩圈的法向投影建立有序候選，試建 unit，計入模板內實際跨到對圈的邊。雙子層各用自己的兩排節點量測。
+規劃器在已評估、能閉合且符合格數上限的組合中，先最小化整圈最大偏角，再比較各段平均平方剪斜量的總和、最小 scaled Jacobian 及格數。
+整段沒有可量測邊時，規劃以最差元素角偏差評分，診斷中的跨層偏角為 `None`。
+各側共用整圈格數。第一輪以原配置增加 15%（至少 4 格）為額度，可在 `max_added_elements` 內擴大搜尋。
+降低跨層偏角可能使局部元素角變尖。可達偏角取決於兩圈節點、層厚與接縫。
+
+`generate_full_adaptive_mesh` 在可重採樣的中間層會預估下一層的局部推進厚度，計入可見 pattern、外框及其他前緣的遮擋。若共用 pattern 的兩個普通 LINE 各有兩段內邊，且外框自由分點會使下一層的預估長寬比達 20，會比較兩側各自收成一段的接法。兩側在 pattern 上共用一個中點。預估最差長寬比至少減半，且轉接元素平滑後的最低 Gauss Jacobian ratio 達 0.4，才採用收線。成功時，該邊界的層診斷 `line_coarsenings` 會列出分區、接縫、預估厚度、收線前後的預估長寬比及實際最低 Gauss Jacobian ratio。
 
 選定 LINE 與 corner 的 unit 後，若最差元素的長短邊比或最小 scaled Jacobian 的倒數大於 4，
 adapter 會對接觸這些元素的新增內點做一輪局部平滑。每個點朝直接鄰點的平均位置先走半步，
@@ -367,7 +375,7 @@ repair 邊界取樣以既有邊段長度中位數為目標，並以 `element_siz
 
 **預算。** repair 與後續轉接共同使用 `max_added_elements`，只計本次新增元素。
 候選試算不累加消耗預算。等於上限可接受，每次呼叫各自計算；不保證執行時間或記憶體用量。
-已選定結果超過上限時，報錯且不提交，不會為符合預算再搜尋較小網格。
+各段試建的候選共用剩餘格數。若所有已評估的合法閉環都超過上限，則回報錯誤並保留輸入網格。
 
 ## 10. 回傳值與診斷
 
@@ -391,6 +399,8 @@ repair 邊界取樣以既有邊段長度中位數為目標，並以 `element_siz
 | `repair_added_elements`、`expand_added_elements` | repair 與後續轉接各自新增量 |
 | `edge_expansion`、`snapped_patterns` | 實際厚度與自動擴展採用的 pattern；指定外框時後者皆為 `None` |
 | `section_details[].max_alignment_angle` | LINE 內部接線相對外框法線的最大偏角，單位為度 |
+| `line_bridges`、`section_details[].line_bridges` | 整圈 LINE 與各段完成後的實測值。`max_deg`、`p95_deg` 為相對法線的偏角，`above_45 / edge_count` 是超過 45° 的邊數與分母。`worst_edge`、`worst_edge_xy` 是最斜邊的節點 ID 與模型座標。`min_scaled_jacobian` 計算該範圍的元素。角度統計排除每段兩端的指定接縫 |
+| `section_details[].line_bridges.units_without_interior_bridge` | 沒有可量測跨層邊的 unit ID、最小 scaled Jacobian、最大元素角偏差。雙子層另在 `line_bridges.sublayers` 依內、外層列出邊數與角度 |
 | `section_details[].size_band_active` | 該 LINE 是否實際套用至少一側尺寸限制；兩個比例皆為 `None`、完整密集區或固定外框時為 `False` |
 | `section_details[].midline_ids` | 完整密集區的兩個 sublayer 共用的中線節點 ID，依左至右排序 |
 | `section_details[].sublayer_max_transition_counts` | 兩個 sublayer 各自每條輸出邊承接的最大輸入邊數，依內、外層排序 |

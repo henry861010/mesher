@@ -61,6 +61,11 @@ def fixed_corner_layouts(data, chords, registry, corners, *, joint=()):
                           and not same_point(point, front[index], tol)
                           and all(same_point(point, p, tol) for p in forced)]
             candidates = _nearest_first(candidates, source, data)
+            planned = data.get("balanced_outer_targets", {}).get((index, side))
+            if planned is not None:
+                # Replay the free layer's contact on the canonical global interface.
+                # All other nodes retain their nearest-first fallback order.
+                candidates.sort(key=lambda point: not same_point(point, planned, tol))
             variables.append((seam_id, index, side, source, candidates))
     variable_ids = {item[0] for item in variables}
     known = {seam.id: seam.points[-1] for seam in registry.items if seam.id not in variable_ids}

@@ -103,10 +103,11 @@ class LineSampling:
 
     def __init__(self, source, anchors, h, tol, max_transition_count=DEFAULT_MAX_TRANSITION_COUNT,
                  min_size_ratio=None, max_size_ratio=None, *, size_band_active=True,
-                 proportional_cuts=False):
+                 proportional_cuts=False, numeric_tol=0.):
         self.source = np.asarray(source, dtype=float).copy()
         self.anchors = np.asarray(anchors, dtype=float).copy()
         self.h, self.tol = float(h), float(tol)
+        self.numeric_tol = numeric_tol
         self.max_transition_count = int(max_transition_count)
         self.min_size_ratio = None if min_size_ratio is None else float(min_size_ratio)
         self.max_size_ratio = None if max_size_ratio is None else float(max_size_ratio)
@@ -179,6 +180,10 @@ class LineSampling:
                               minimum_count=self.lower_count, maximum_count=self.upper_count,
                               parity=parity)
         target = min(upper, max(lower, self.demand))
+        # A world-space translation can round an integral demand to either side.
+        nearest = round(target)
+        if abs(nearest - target) <= self.numeric_tol / self.h:
+            target = nearest
         below = subdivision_count(target, 1., rounding="floor")
         below -= (below - parity) % 2
         above = subdivision_count(target, 1.)
@@ -204,7 +209,8 @@ class LineSampling:
         # The ordinary sample passed the size band; only the two new gaps
         # can acquire an additional minimum-spacing exception.
         return index, LineSampling(self.source, anchors, self.h, self.tol,
-                                   self.max_transition_count, self.min_size_ratio, self.max_size_ratio)
+                                   self.max_transition_count, self.min_size_ratio, self.max_size_ratio,
+                                   numeric_tol=self.numeric_tol)
 
     def _allocate(self, count):
         counts = self._minimum.copy()

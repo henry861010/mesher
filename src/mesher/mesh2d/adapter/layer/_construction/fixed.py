@@ -1,4 +1,4 @@
-"""Local, order-preserving correspondences between two prescribed node chains."""
+"""Search constructible unit paths on a pair of ordered LINE node chains."""
 
 from __future__ import annotations
 
@@ -8,9 +8,10 @@ from math import inf
 
 import numpy as np
 
-from ..._quality import SHAPE_EPS, quad_shape
-from .._limits import ElementLimitExceeded, section_element_lower_bound
-from .strip import _frame, build_strip
+from .bridges import band_edges
+from .._limits import section_element_lower_bound
+from ..._quality import quad_shape
+from .strip import _frame, strip_unit_builder
 
 
 def rematch_allowance(quad_count):
@@ -18,39 +19,24 @@ def rematch_allowance(quad_count):
     return max(4, 15 * quad_count // 100)
 
 
-def _interior_pairs(patch):
-    """All actual full-height edges, including those inside a transition unit."""
-    inner = np.full(len(patch.nodes), -1, dtype=int)
-    outer = inner.copy()
-    inner[patch.source_ids] = np.arange(len(patch.source_ids))
-    outer[patch.outer_ids] = np.arange(len(patch.outer_ids))
-    a = patch.quads.ravel()
-    b = np.roll(patch.quads, -1, axis=1).ravel()
-    # Interior edges occur in both directions in the conforming CCW mesh.
-    i, j = inner[a], outer[b]
-    valid = ((i >= 0) & (j >= 0) & ((i != 0) | (j != 0))
-             & ((i != len(patch.source_ids) - 1) | (j != len(patch.outer_ids) - 1)))
-    return i[valid], j[valid]
-
-
 def _offsets(source, outer, i, j, tol):
     return np.abs(source[i, 0] - outer[j, 0]) / np.maximum(np.abs(source[i, 1] - outer[j, 1]), tol)
 
 
-def _projection_nodes(a, b, parity):
+def _projection_nodes(a, b, parity, radius):
     """Closest admissible stations on either side of a normal projection."""
     stations = np.arange(1, len(a) - 1)
     index = np.searchsorted(b, a[stations])
     upper = index + ((parity - index - stations) % 2)
     result = []
-    for step in (-4, -2, 0, 2):
+    for step in range(-2 * radius, 2 * radius, 2):
         opposite = upper + step
         valid = (opposite > 0) & (opposite < len(b) - 1)
         result.extend(zip(stations[valid].tolist(), opposite[valid].tolist()))
     return result
 
 
-def _candidate_graph(s, o, baseline, left, tol):
+def _candidate_graph(s, o, baseline, left, tol, cap, cut_stations, radius):
     """Search a sparse DAG of projections from both rows and the incumbent cuts.
 
     Each interior cut has fixed prefix parity. A unit can advance one or two
@@ -58,8 +44,10 @@ def _candidate_graph(s, o, baseline, left, tol):
     """
     parity = len(left) % 2
     sx, ox = s[:, 0], o[:, 0]
-    nodes = set(_projection_nodes(sx, ox, parity))
-    nodes.update((i, j) for j, i in _projection_nodes(ox, sx, parity))
+    nodes = set(_projection_nodes(sx, ox, parity, radius))
+    nodes.update((i, j) for j, i in _projection_nodes(ox, sx, parity, radius))
+    if cut_stations is not None:
+        nodes = {(i, j) for i, j in nodes if abs(cut_stations[i] - ox[j]) <= tol}
     nodes.update(baseline)
     nodes = sorted(nodes)
     index = {pair: k for k, pair in enumerate(nodes)}
@@ -88,45 +76,45 @@ def _candidate_graph(s, o, baseline, left, tol):
     edges.update(forward(ox, sx, by_j, reverse=True))
     edges.update((index[a], index[b]) for a, b in zip(baseline, baseline[1:]))
     pairs = np.asarray(nodes)
-    shear = _offsets(s, o, *pairs.T, tol)
+    shear = np.round(_offsets(s, o, *pairs.T, tol), 12)
     shear[[0, -1]] = 0.
     incoming = [[] for _ in nodes]
     for a, b in sorted(edges):
         i, j = nodes[a]
         ni, nj = nodes[b]
         di, dj = ni - i, nj - j
-        # A 2:2 produces two direct cells with a real middle connector.
-        # Represent that connector explicitly in the score.
-        mid = 0.
-        if di == dj == 2:
-            mid = abs(sx[i + 1] - ox[j + 1]) / max(abs(s[i + 1, 1] - o[j + 1, 1]), tol)
-        peak = max(shear[b], mid)
-        error = (di + dj) * (shear[a] ** 2 + shear[b] ** 2 + 2 * mid ** 2) / 4
-        # For the 1:k template each two unmatched intervals add two interior
-        # nodes. Other templates and split ends are estimated, then built.
-        excess = abs(di - dj) + int(min(di, dj) == 2 and di != dj)
-        incoming[b].append((a, peak, error, excess))
+        if cap is not None and di > dj * cap:
+            continue
+        # An unsplit internal cut necessarily becomes an edge. Internal template
+        # edges, failures and the true cell count are discovered on demand.
+        peak = max(shear[a], shear[b])
+        error = (di + dj) * (shear[a] ** 2 + shear[b] ** 2) / 2
+        incoming[b].append((a, peak, error, 0))
+    return nodes, incoming
 
-    peaks = [inf] * len(nodes)
+
+def _min_peak(incoming):
+    peaks = [inf] * len(incoming)
     peaks[0] = 0.
     for b, options in enumerate(incoming[1:], 1):
         peaks[b] = min((max(peaks[a], peak) for a, peak, _, _ in options), default=inf)
-    return nodes, incoming, peaks[-1]
+    return peaks[-1]
 
 
-def _cheapest_path(nodes, incoming, bound):
+def _cheapest_path(nodes, incoming, bound, prefer_error=False):
     """Minimize estimated interior nodes, then integrated shear at a fixed peak."""
     costs = [(inf, inf, 0)] * len(nodes)
     costs[0] = (0, 0., 0)
     previous = [-1] * len(nodes)
     for b, options in enumerate(incoming[1:], 1):
         for a, peak, error, excess in options:
-            if peak > bound:
+            if peak == inf or peak > bound:
                 continue
             count, total, cuts = costs[a]
             if count == inf:
                 continue
-            candidate = (count + excess, total + error, cuts - 1)
+            candidate = (count + (error if prefer_error else excess),
+                         total + (excess if prefer_error else error), cuts - 1)
             if candidate < costs[b]:
                 costs[b], previous[b] = candidate, a
     path = []
@@ -134,101 +122,180 @@ def _cheapest_path(nodes, incoming, bound):
     while b >= 0:
         path.append(nodes[b])
         b = previous[b]
-    return costs[-1][0], path[::-1]
+    return costs[-1][int(prefer_error)], path[::-1]
 
 
-def rematch_needed(patch, tol):
-    """Skip layouts whose bridge endpoints already use locally nearest legal stations."""
-    if min(len(patch.source_ids), len(patch.outer_ids)) <= 2:
-        return False
-    s, o = _frame(patch.nodes[patch.source_ids], patch.nodes[patch.outer_ids])
-    if np.array_equal(s[:, 0], o[:, 0]):
-        return False
-    i, j = _interior_pairs(patch)
-    if not len(i):
-        # An isolated transition with two multi-segment rows may still admit
-        # a full-height correspondence.
-        return True
-    delta = np.abs(s[i, 0] - o[j, 0])
-    for k, chain, other in ((i, s, o[j, 0]), (j, o, s[i, 0])):
-        for step in (-2, 2):
-            candidate = k + step
-            valid = (candidate > 0) & (candidate < len(chain) - 1)
-            if np.any(np.abs(chain[candidate[valid], 0] - other[valid]) + tol < delta[valid]):
-                return True
-    return False
+def _transition_estimate(nodes, incoming, s, o, tol):
+    """Propose a low-cell path using the ordinary 1:k template as a guide.
+
+    Estimates only order proposals. Geometry and budgets are checked on real
+    cells, and the optimistic graph remains available for other templates.
+    """
+    guessed = [[] for _ in nodes]
+    for b, row in enumerate(incoming):
+        ni, nj = nodes[b]
+        for a, peak, error, _ in row:
+            i, j = nodes[a]
+            di, dj = ni - i, nj - j
+            mid = 0.
+            if di == dj == 2:
+                mid = abs(s[i + 1, 0] - o[j + 1, 0]) / max(abs(s[i + 1, 1] - o[j + 1, 1]), tol)
+                peak = max(peak, mid)
+            error = (error + (di + dj) * mid ** 2) * .5
+            excess = abs(di - dj) + int(min(di, dj) == 2 and di != dj)
+            guessed[b].append((a, peak, error, excess))
+    return guessed
 
 
-def patch_min_scaled_jacobian(patch):
-    """Least corner scaled Jacobian over every constructed Quad4."""
-    return float(quad_shape(patch.nodes[patch.quads, :2])[1].min())
+def _cost_alternatives(nodes, graph):
+    """Sample the count/angle frontier at geometrically increasing cell savings."""
+    peak = _min_peak(graph)
+    cost, path = _cheapest_path(nodes, graph, peak)
+    if cost == inf:
+        return
+    yield path
+    if cost == 0:
+        return
+    cheapest, _ = _cheapest_path(nodes, graph, inf)
+    levels = sorted({p for row in graph for _, p, _, _ in row if peak < p < inf})
+    saved, lower = 1, 0
+    while cheapest < cost and lower < len(levels):
+        wanted = max(cheapest, cost - saved)
+        lo, hi = lower, len(levels) - 1
+        while lo < hi:
+            mid = (lo + hi) // 2
+            if _cheapest_path(nodes, graph, levels[mid])[0] <= wanted:
+                hi = mid
+            else:
+                lo = mid + 1
+        used, path = _cheapest_path(nodes, graph, levels[lo])
+        yield path
+        if used <= cheapest:
+            return
+        saved = max(saved * 2, cost - used + 1)
+        lower = lo + 1
 
 
-def _bridge_score(patch, s, o, tol):
-    i, j = _interior_pairs(patch)
-    if not len(i):
-        return (inf, inf, patch.quality, len(patch.quads))
-    offsets = _offsets(s, o, i, j, tol)
-    peak, mean = float(offsets.max()), float(np.mean(offsets ** 2))
-    patch.diagnostics.update(fixed_bridge_angle=float(np.degrees(np.arctan(peak))),
-                             fixed_bridge_mean_squared_shear=mean)
-    return peak, mean, patch.quality, len(patch.quads)
+def _bounded_path(nodes, incoming, strategy, allowance):
+    """Find an affordable path, relaxing its bottleneck only as far as needed."""
+    bound = _min_peak(incoming)
+    if bound == inf:
+        return bound, []
+    if strategy == "economy":
+        bound = inf
+    cost, path = _cheapest_path(nodes, incoming, bound, strategy == "alignment")
+    if cost <= allowance:
+        return bound, path
+    levels = sorted({v for row in incoming for _, v, _, _ in row if bound <= v < inf})
+    low, high = 0, len(levels)
+    while low < high:
+        k = (low + high) // 2
+        if _cheapest_path(nodes, incoming, levels[k])[0] <= allowance:
+            high = k
+        else:
+            low = k + 1
+    if low == len(levels):
+        return inf, []
+    bound = levels[low]
+    return bound, _cheapest_path(nodes, incoming, bound)[1]
 
 
-def local_fixed_patch(source, outer, left, right, old, size_error, tol, cache, stats, budget,
-                      *, max_peak=inf):
-    """Build a bounded alternative, preserving input vertices and unit feasibility."""
+def _measure_arc(build, a, b, end, peak, error):
+    try:
+        unit = build(a, b)
+    except ValueError:
+        return inf, inf, inf
+    ns, no = b[0] - a[0], b[1] - a[1]
+    _, extra, _ = band_edges(unit.nodes, unit.quads, unit.sides[0], unit.sides[2][::-1])
+    if len(extra):
+        peak = max(peak, float(extra.max()))
+        error += (ns + no) * float(np.mean(extra ** 2))
+    elif a == (0, 0) and b == end:
+        jac = quad_shape(unit.nodes[unit.quads, :2])[1].min()
+        peak = np.sqrt(max(0., jac ** -2 - 1.))
+        error = (ns + no) * peak ** 2
+    excess = len(unit.quads) - section_element_lower_bound(ns, no, len(unit.sides[3]), len(unit.sides[1]))
+    return round(float(peak), 12), round(float(error), 12), excess
+
+
+def unit_paths(source, outer, left, right, old, size_error, tol, cache, stats, budget,
+               *, assemble, cap=None, cut_stations=None):
+    """Yield verified partitions. Validate only arcs selected by the sparse DAG.
+
+    Each relaxation starts with a lower bound on peak and interior-node cost.
+    A failed or more expensive realized arc updates the DAG for all future paths.
+    """
     s, o = _frame(source, outer)
-    nodes, incoming, peak = _candidate_graph(s, o, old, left, tol)
-    stats["fixed_pair_states"] = stats.get("fixed_pair_states", 0) + len(nodes)
-    if peak > max_peak:
-        return None
-    # Euler's boundary term for a quadrangulated disk is constant here.
-    boundary_cost = section_element_lower_bound(len(s) - 1, len(o) - 1, len(left), len(right))
-    allowance = inf if budget is None else budget - boundary_cost
-    for _ in range(2):
-        cost, path = _cheapest_path(nodes, incoming, peak)
-        if cost > allowance:
-            lo, hi = peak, max_peak
-            cost, path = _cheapest_path(nodes, incoming, hi)
-            if cost > allowance:
-                break
-            # A recovery without an incumbent only needs an affordable path.
-            if hi < inf:
-                for _ in range(6):
-                    trial = (lo + hi) / 2
-                    estimate, candidate = _cheapest_path(nodes, incoming, trial)
-                    if estimate <= allowance:
-                        hi, cost, path = trial, estimate, candidate
-                    else:
-                        lo = trial
-        if path == old or len(path) < 2:
-            break
+    n, m = len(s) - 1, len(o) - 1
+    build = strip_unit_builder(source, outer, left, right,
+                               s[:, 0] if cut_stations is None else cut_stations, o, tol,
+                               cache=cache, stats=stats, cap=cap)
+    base = section_element_lower_bound(n, m, len(left), len(right))
+    allowance = inf if budget is None else budget - base
+    if allowance < 0 or min(n, m) <= 1:
+        return
+    observed = {}
+    emitted = set()
+    def construct(path):
+        key = tuple(path)
+        if key in emitted:
+            return None
+        emitted.add(key)
+        stats["outer_count_attempts"] += 1
         try:
-            stats["outer_count_attempts"] += 1
-            return build_strip(source, outer, left, right, path, size_error, tol,
-                               cache=cache, stats=stats, max_added_elements=budget)
-        except ElementLimitExceeded as error:
-            # A split end or a repair can cost more than its estimate.
-            # Retry with the measured overrun deducted from the allowance.
-            allowance = min(cost - 1, allowance - (error.context["required_elements"] - budget))
+            return assemble(source, outer, left, right, path, size_error, tol, cache=cache,
+                            stats=stats, max_added_elements=budget, cap=cap,
+                            cut_stations=cut_stations, allow_repair=False)
         except ValueError:
-            # An optional unit may be unrepresentable in this coordinate frame.
-            break
-    return None
+            return None
 
+    previous_graph = None
+    for radius in (2, 4):
+        nodes, incoming = _candidate_graph(s, o, old, left, tol, cap, cut_stations, radius)
+        stats["fixed_pair_states"] = stats.get("fixed_pair_states", 0) + len(nodes)
+        graph = (nodes, [tuple(arc[0] for arc in row) for row in incoming])
+        if graph == previous_graph:
+            return
+        previous_graph = graph
+        index = {pair: k for k, pair in enumerate(nodes)}
+        positions = [{a: k for k, (a, *_) in enumerate(row)} for row in incoming]
 
-def rematch_fixed(patch, tol, cache, stats, budget):
-    """Compare constructible local paths against the incumbent with the same seams."""
-    source, outer, left, right = (patch.nodes[ids] for ids in
-                                  (patch.source_ids, patch.outer_ids, patch.left_ids, patch.right_ids))
-    s, o = _frame(source, outer)
-    incumbent = _bridge_score(patch, s, o, tol)
-    old = [(0, 0), *map(tuple, patch.diagnostics["internal_cuts"]), (len(s) - 1, len(o) - 1)]
-    proposal = local_fixed_patch(source, outer, left, right, old, patch.size_error, tol,
-                                 cache, stats, budget, max_peak=incumbent[0])
-    if (proposal is not None and _bridge_score(proposal, s, o, tol) < incumbent
-            and patch_min_scaled_jacobian(proposal) >= patch_min_scaled_jacobian(patch) - SHAPE_EPS):
-        proposal.diagnostics["size_band_active"] = False
-        return proposal
-    return patch
+        def update(a, b, values):
+            ai, bi = index[a], index[b]
+            incoming[bi][positions[bi][ai]] = (ai, *values)
+
+        for (a, b), values in observed.items():
+            if a in index and b in index and index[a] in positions[index[b]]:
+                update(a, b, values)
+
+        estimated = _transition_estimate(nodes, incoming, s, o, tol)
+        for candidate in _cost_alternatives(nodes, estimated):
+            patch = construct(candidate)
+            if patch is not None:
+                yield patch
+        for strategy in ("minimax", "alignment", "economy"):
+            while True:
+                bound, path = _bounded_path(nodes, incoming, strategy, allowance)
+                if len(path) < 2:
+                    break
+                changed = False
+                for a, b in zip(path, path[1:]):
+                    if (a, b) in observed:
+                        continue
+                    ai, bi = index[a], index[b]
+                    _, peak, error, _ = incoming[bi][positions[bi][ai]]
+                    values = _measure_arc(build, a, b, (n, m), peak, error)
+                    observed[a, b] = values
+                    update(a, b, values)
+                    changed = True
+                if changed:
+                    actual = [observed[a, b] for a, b in zip(path, path[1:])]
+                    peak = max(v[0] for v in actual)
+                    if peak == inf or peak > bound or sum(v[2] for v in actual) > allowance:
+                        continue
+                patch = construct(path)
+                if patch is not None:
+                    yield patch
+                break
+        if _min_peak(incoming) == 0.:
+            return

@@ -30,7 +30,7 @@ class _ProjectedLine:
         self.h, self.tol, self.cap = sampling.h, sampling.tol, sampling.max_transition_count
         # A gap subtracts two stations before division by h. Express its
         # arithmetic uncertainty in the same units as the RMS spacing error.
-        self.spacing_roundoff = _EPS * max(1., self.contacts[-1] / self.h)
+        self.spacing_roundoff = max(_EPS * max(1., self.contacts[-1] / self.h), sampling.numeric_tol / self.h)
         self.size_band_active = sampling.size_band_active
         self.low, self.high = sampling.h_min, sampling.h_max
         self.x[0], self.x[-1] = self.contacts[[0, -1]]
@@ -367,12 +367,12 @@ def proportional_front(sampling, front, cuts):
 
 
 def plan_resampled(source, anchors, left, right, h, tol, cap, min_ratio, max_ratio,
-                   *, cache=None, max_added_elements=None, size_band_active=True, proportional_cuts=False):
+                   *, cache=None, max_added_elements=None, size_band_active=True, proportional_cuts=False, numeric_tol=0.):
     """Yield (outer XYZ, ordered cut pairs) without constructing any elements."""
     cache = {} if cache is None else cache
     if "sampling" not in cache:
         cache["sampling"] = LineSampling(source, anchors, h, tol, cap, min_ratio, max_ratio,
-                                         size_band_active=size_band_active, proportional_cuts=proportional_cuts)
+                                         size_band_active=size_band_active, proportional_cuts=proportional_cuts, numeric_tol=numeric_tol)
     sampling = cache["sampling"]
     count_args = (len(source) - 1, len(left), len(right), max_added_elements)
     demand_counts = sampling.counts(len(left), len(right))
@@ -442,7 +442,7 @@ def plan_resampled(source, anchors, left, right, h, tol, cap, min_ratio, max_rat
             mean, peak = alignment_metrics(source, points, cuts[1:-1], tol)
             gaps = np.linalg.norm(np.diff(points[:, :2], axis=0), axis=1)
             size_error = float(np.mean((gaps / h - 1) ** 2))
-            alternatives.append(((peak, mean, size_error, count), points, cuts))
+            alternatives.append(((round(peak, 12), round(mean, 12), round(size_error, 12), count, cuts), points, cuts))
     for _, points, cuts in sorted(alternatives, key=lambda option: option[0]):
         yield points, cuts
     if not tried and limit_error is not None:

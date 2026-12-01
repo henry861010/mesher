@@ -7,6 +7,7 @@ the source, including material assigned in earlier contact layers.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cached_property
 from itertools import groupby
 
 import numpy as np
@@ -14,7 +15,7 @@ import numpy as np
 from .layer._pattern_index import PatternIndex, record_work
 
 from ..generators._holed_geometry import OrthogonalDomain
-from .layer._geometry import on_segment, point_location, segment_contacts
+from .layer._geometry import BoxIndex, on_segment, point_location, segment_contacts
 from .layer._old_mesh import edge_membership, old_edge_keys
 
 
@@ -205,6 +206,67 @@ class GrowthSpace:
 
     def visible_pattern_ids(self, start, end, normal, patterns, **window):
         return {i for span in self.intervals(start, end, normal, patterns, **window) for i in span.pattern_ids}
+
+    @cached_property
+    def _corner_blockers(self):
+        return BoxIndex(self.edges.min(axis=1), self.edges.max(axis=1))
+
+    def corner_reach(self, corner, tangent, along, outward, depth, near, far, occupied):
+        """First tangential advance that exposes a finite guide from a convex corner.
+
+        Project intervening material onto the guide's support. An obstacle may
+        hide only the near tip. The remaining visible interval can still snap.
+        """
+        normal = 1 - tangent
+        tip = corner.copy()
+        tip[tangent] += along * max(near, far)
+        tip[normal] += outward * depth
+        low, high = np.minimum(corner, tip), np.maximum(corner, tip)
+        ids = self._corner_blockers.query(low - self.tol, high + self.tol)
+        shadows = []
+        for edge in self.edges[ids] - corner:
+            (s, z), (t, w) = edge[:, [tangent, normal]] * [along, outward]
+            if z > w:
+                s, z, t, w = t, w, s, z
+            if w <= self.tol or z > depth + self.tol:
+                continue
+            # Clip the segment to the depths between the corner and guide.
+            if z < 0.:
+                s += (t-s) * (-z / (w-z))
+                z = 0.
+            if w > depth and w > z:
+                t = s + (t-s) * (max(0., depth-z) / (w-z))
+                w = depth
+            last = (t / w) * depth
+            first = ((s / z) * depth if z > 0. else
+                     last if abs(s) <= self.tol else np.copysign(np.inf, s))
+            shadows.append((min(first, last), max(first, last)))
+
+        if occupied is not None:
+            axes, sizes = occupied
+            begin = [max(0, np.searchsorted(axis, low[k]-self.tol) - 1)
+                     for k, axis in enumerate(axes)]
+            window = tuple(slice(begin[k], np.searchsorted(axis, high[k]+self.tol))
+                           for k, axis in enumerate(axes))
+            for cell in np.argwhere(sizes[window] > 0) + begin:
+                s, t = sorted(along * (axes[tangent][cell[tangent]:cell[tangent]+2] - corner[tangent]))
+                z, w = sorted(outward * (axes[normal][cell[normal]:cell[normal]+2] - corner[normal]))
+                if w <= self.tol or z > depth + self.tol or t <= 0.:
+                    continue
+                first = (max(0., s) / min(w, depth)) * depth
+                last = (t / z) * depth if z > 0. else np.inf
+                shadows.append((first, last))
+
+        required = near - self.tol
+        for start, stop in sorted(shadows):
+            if stop + self.tol < required:
+                continue
+            if start - self.tol > max(near, required):
+                break
+            required = np.nextafter(stop + self.tol, np.inf)
+            if required > max(near, far):
+                return None
+        return required
 
     def annulus_blocker(self, data):
         """Test the mitered footprint against foreign material and physical walls.

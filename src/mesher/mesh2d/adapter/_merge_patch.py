@@ -144,6 +144,12 @@ def candidates(face, loops, events, tol, *, margin=0, movement=None, growth_size
                         if (start > lo + tol and np.min(bounds) < start - tol
                                 or stop < hi - tol and np.max(bounds) > stop + tol):
                             continue
+                        # At a partly occluded end a flat cap on the blocker
+                        # would create a separate wall contact in its interior.
+                        # Only the two material lips are welded by this join.
+                        if (start > lo + tol and np.max(np.abs(bounds[0] - start)) <= tol
+                                or stop < hi - tol and np.max(np.abs(bounds[1] - stop)) <= tol):
+                            continue
                         if _in_free_space(np.asarray(layout.perimeter), face,
                                           (layout.left, layout.right), tol, layout.moves):
                             if layout.band_checks and bands is not None:

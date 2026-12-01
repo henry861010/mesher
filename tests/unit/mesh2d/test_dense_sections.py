@@ -251,6 +251,28 @@ class DenseSectionTests(unittest.TestCase):
         self.assertEqual(len(dense), 4)
         for s in dense:
             middle = s["midline_ids"]
+            metrics = s["line_bridges"]
+            inner, outer = metrics["sublayers"]
+            self.assertEqual(metrics["edge_count"], inner["edge_count"] + outer["edge_count"])
+            q = mesh.elements[s["element_start"]:s["element_end"]]
+            edges = {tuple(sorted((a, b))) for quad in q for a, b in zip(quad, np.roll(quad, -1))}
+            for first, second, band in ((s["source_chains"][0], middle, inner),
+                                        (middle, s["outer_ids"], outer)):
+                seams = {(first[0], second[0]), (first[-1], second[-1])}
+                pairs = [(i, j) for i in first for j in second
+                         if (i, j) not in seams and tuple(sorted((i, j))) in edges]
+                self.assertEqual(len(pairs), band["edge_count"])
+                if pairs:
+                    spans = np.diff(mesh.nodes[pairs, :2], axis=1)[:, 0]
+                    t = mesh.nodes[second[-1], :2] - mesh.nodes[second[0], :2]
+                    degrees = np.degrees(np.arctan2(abs(spans @ t), abs(spans @ [-t[1], t[0]])))
+                    self.assertAlmostEqual(max(degrees), band["max_deg"])
+            if not metrics["edge_count"]:
+                self.assertIsNone(metrics["max_deg"])
+                self.assertIsNone(metrics["p95_deg"])
+                self.assertIsNone(metrics["worst_edge"])
+                self.assertEqual({u["unit_id"] for u in metrics["units_without_interior_bridge"]},
+                                 set(s["unit_ids"]))
             for ids, midpoint in ((s["left_ids"], middle[0]), (s["right_ids"], middle[-1])):
                 self.assertEqual(len(ids), 3)
                 self.assertEqual(ids[1], midpoint)

@@ -52,9 +52,26 @@ def _physical_side(point, sweep, pieces, corner, edges, index, tol, slack, setti
         foot, next_side, convex = corner
         if not convex:
             return None
+        size, patterns, ratio, floor, policy, space, cache = settings
+        if len(patterns) and not np.array_equal(foot, side.end):
+            # Restore the two incident supports together. Rechecking either
+            # side alone loses guides visible only from the real corner.
+            key = side, next_side, tuple(foot)
+            if key not in cache:
+                start, end = np.array(side.start, dtype=float), np.array(next_side.end, dtype=float)
+                start[normal], end[axis] = foot[normal], foot[axis]
+                incident = [Side(tuple(start), tuple(foot), side.owner),
+                            Side(tuple(foot), tuple(end), side.owner)]
+                rebuilt = []
+                if all(s.start != s.end for s in incident):
+                    rebuilt, _ = _advance(incident, size, patterns, ratio, floor, policy, space, None)
+                cache[key] = next((s for s in rebuilt if len(s.expanding_axes) == 2), None)
+            sweep = cache[key]
+            if sweep is None:
+                return None
         for dimension, sign in zip(sweep.expanding_axes, sweep.signs):
-            bound = _limit(side if dimension == normal else next_side, foot,
-                           sweep, dimension, sign, settings)
+            bound = (sweep.bounds[dimension + (2 if sign > 0 else 0)] if len(patterns)
+                     else foot[dimension] + sign * full_expand_size(size))
             before = sign*(point[dimension] - foot[dimension]) < -slack[dimension]
             beyond = sign*(point[dimension] - bound) > slack[dimension]
             if before or beyond:

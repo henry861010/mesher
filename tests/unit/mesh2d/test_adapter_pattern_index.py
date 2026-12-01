@@ -106,7 +106,8 @@ class AdapterPatternIndexTests(unittest.TestCase):
     def test_remote_guides_do_not_add_local_predicates(self):
         square = generate_rectilinear_mesh(1., [0, 4], [0, 4])
         outline, = EditorMesh2D.outlines(square)
-        guides = np.asarray([[[2, -2], [2, 6]], [[-2, 5], [6, 5]]], dtype=float)
+        guides = np.asarray([[[2, -2], [2, 6]], [[-2, 5], [6, 5]],
+                             [[4.5, 4.75], [4.5, 6]], [[4.5, 4.75], [6, 4.75]]], dtype=float)
         reference = None
         for copies in (1, 16, 100):
             offsets = 100 * np.arange(copies)
@@ -117,7 +118,8 @@ class AdapterPatternIndexTests(unittest.TestCase):
             with measure_pattern_work() as counts:
                 plan = plan_quad_sections(mesh, outline, 1., pattern_lines=patterns)
                 generate_layer_adaptive_mesh(mesh, outline, 1., pattern_lines=patterns)
-            local = tuple(counts[k] for k in ("section_edge_tests", "anchor_tests", "visibility_tests"))
+            local = tuple(counts[k] for k in ("section_edge_tests", "anchor_tests", "visibility_tests",
+                                              "corner_visibility_tests"))
             self.assertTrue(all(local))
             self.assertEqual(counts["physical_versions"], 2)
             added = mesh.elements[len(elements):].copy()

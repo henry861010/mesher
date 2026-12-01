@@ -52,6 +52,7 @@ class Sweep:
     origin: tuple
     expanding_axes: tuple
     signs: tuple
+    snapped_pattern: int | None = None
 
     def arrival(self, x, y):
         coordinates = (x, y)
@@ -119,11 +120,19 @@ def _advance(sides, size, patterns, ratio, floor, policy, space, occupied):
     data = dict(chains=(chains - origin) / scale, normals=normals, directions=directions,
                 visible_pattern_ids=visible_ids,
                 h=size / scale, world_h=size, expand_h=expand_size / scale, world_expand_h=expand_size,
-                scale=scale, world_patterns=patterns.lines, ratio=ratio, min_expand_ratio=floor,
+                scale=scale, origin=origin, world_patterns=patterns.lines, ratio=ratio, min_expand_ratio=floor,
+                tolerance=policy, growth_space=space, occupied=occupied,
                 world_source_supports=(chains[:, 0] * normals).sum(axis=1),
                 pattern_records=PatternFrame(patterns, origin, scale, policy.normalized(scale)),
                 tol=policy.normalized(scale))
-    _expansion_distances(data)
+    # Only joined sides of the same open or closed chain share a miter.
+    starts = {(s.owner, s.start): i for i, s in enumerate(sides)}
+    corners = []
+    for i, side in enumerate(sides):
+        j = starts.get((side.owner, side.end))
+        if j is not None and cross(directions[i], directions[j]) < 0:
+            corners.append((i, j))
+    _expansion_distances(data, corners)
     shifts = normals * np.asarray(data["expansion"])[:, None] * scale
     last_guides = np.asarray([b[-1] if b else 0. for b in data["narrow_bands"]])
     anchors = chains[:, 0] + normals * last_guides[:, None] * scale
@@ -131,14 +140,12 @@ def _advance(sides, size, patterns, ratio, floor, policy, space, occupied):
     for i, side in enumerate(sides):
         start, end = chains[i, 0], chains[i, 1] + shifts[i]
         lo, hi = np.minimum(start, end), np.maximum(start, end)
-        sweeps.append(Sweep(side, (*lo, *hi), tuple(anchors[i]), (1 - side.axis,), (side.normal,)))
+        sweeps.append(Sweep(side, (*lo, *hi), tuple(anchors[i]), (1 - side.axis,), (side.normal,),
+                            data["snapped"][i]))
     # Miter the convex corners of each active chain. A terminated chain end
     # has no successor and cannot extend through the wall or a sealed seam.
-    starts = {(s.owner, s.start): i for i, s in enumerate(sides)}
-    for i, side in enumerate(sides):
-        j = starts.get((side.owner, side.end))
-        if j is None or cross(directions[i], directions[j]) >= 0:
-            continue
+    for i, j in corners:
+        side = sides[i]
         corner = chains[i, 1]
         end = corner + shifts[i] + shifts[j]
         lo, hi = np.minimum(corner, end), np.maximum(corner, end)
@@ -393,7 +400,9 @@ class RegionGrowth:
                 if widths and widths[-1]["actual_width"] == actual:
                     widths[-1]["interval"][1] = high
                 else:
-                    widths.append(dict(interval=[low, high], actual_width=actual, available_width=available))
+                    snap = sweep.snapped_pattern if abs(actual - requested) <= self.policy.absolute else None
+                    widths.append(dict(interval=[low, high], actual_width=actual, available_width=available,
+                                       snapped_pattern=snap))
             records[side.owner].append(dict(source_segment=(side.start, side.end), requested_width=requested,
                                             guide_offsets=retained, widths=widths))
         return records

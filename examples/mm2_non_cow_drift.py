@@ -5,7 +5,7 @@ three runs of 12 edges at pitch 370 on each of the top, left and right sides.
 Angles are measured from the side normal on edges spanning the second layer.
 
 Run both cases headlessly from the repository root, using the v1 dependencies.
-    PYTHONPATH=src venv/bin/python examples/mm2_non_cow_drift.py --plot build/mm2-non-cow-drift.png
+    PYTHONPATH=src venv/bin/python examples/mm2_non_cow_drift.py --window left-lower --plot build/mm2-non-cow-left.png
 
 To compare two revisions, save the refined mesh with --save-refined before
 changing the planner, then pass that file to --compare-refined with --plot.
@@ -68,7 +68,7 @@ def _refined_ring(grid, bounds):
             in_run = stations[(stations >= run[0]) & (stations <= run[-1])]
             np.testing.assert_array_equal(np.sort(in_run), run)
     np.testing.assert_array_equal(np.sort(xy[xy[:, 1] == ymin, 0]), x[(x >= xmin) & (x <= xmax)])
-    return ring, (top_runs[-1][0], top_runs[-1][-1])
+    return ring, {"top-right": top_runs[-1], "left-lower": side_runs[0]}
 
 
 def _cross_edges(mesh, adapter_start, cow_bounds, hole_bounds):
@@ -121,49 +121,51 @@ def _report(label, mesh, fixed_start, sides):
               f"above 45 deg {sum(angles > 45)}/{len(angles)}")
 
 
-def save_plot(path, cases, window, top_y, labels=("Baseline", "Refined")):
-    """Compare actual top-side mesh edges in a common, equal-scale viewport."""
+def save_plot(path, cases, run, boundary, side):
+    """Display both meshes in a common frame with the non-COW boundary at zero."""
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.collections import LineCollection, PolyCollection
     from matplotlib.figure import Figure
 
-    lo, hi = window
-    selected = []
-    for _, sides in cases:
-        links = sides["top"]
-        outer_x = links[:, 1, 0]
-        keep = (outer_x >= lo - 1e-6) & (outer_x <= hi + 1e-6)
-        selected.append(links[keep])
-    points = np.vstack([[[lo, top_y], [hi, top_y]], *(links.reshape(-1, 2) for links in selected)])
-    xmin = min(lo, points[:, 0].min())
-    xmax = max(hi, points[:, 0].max())
-    pad = 0.06 * (xmax - xmin)
-    xlim = (xmin - pad, xmax + pad)
-    ylim = (min(points[:, 1].min(), top_y) - pad, max(points[:, 1].max(), top_y) + pad)
+    def local(points):
+        if side == "left":
+            return [run[-1], boundary] - points[..., [1, 0]]
+        return points - [run[0], boundary]
 
-    fig = Figure(figsize=(10, 7.6), layout="constrained")
+    length = run[-1] - run[0]
+    points = np.vstack([[[0, 0], [length, 0]],
+                        *(local(links).reshape(-1, 2) for _, _, links in cases)])
+    pad = 0.06 * np.ptp(points[:, 0])
+    xlim = (points[:, 0].min() - pad, points[:, 0].max() + pad)
+    ylim = (points[:, 1].min() - pad, points[:, 1].max() + pad)
+
+    fig = Figure(figsize=(12, 5.8), layout="constrained")
     FigureCanvasAgg(fig)
-    baseline, dense, drift = fig.subplots(3, height_ratios=(1, 1, 0.9))
-    for axis, (mesh, _), links, label, color in zip(
-        (baseline, dense), cases, selected, labels, ("#37678a", "#ac451e")
-    ):
-        cells = mesh.nodes[mesh.elements, :2]
+    panels = fig.add_gridspec(2, 2)
+    baseline, dense = fig.add_subplot(panels[0, 0]), fig.add_subplot(panels[0, 1])
+    drift = fig.add_subplot(panels[1, :])
+    direction = "down the left side" if side == "left" else "right along the top side"
+    for axis, (label, mesh, edges), color in zip((baseline, dense), cases, ("#37678a", "#ac451e")):
+        cells = local(mesh.nodes[:, :2])[mesh.elements]
+        links = local(edges)
         visible = ((cells.max(axis=1) >= (xlim[0], ylim[0])) &
                    (cells.min(axis=1) <= (xlim[1], ylim[1]))).all(axis=1)
         axis.add_collection(PolyCollection(cells[visible], facecolors="none",
                                            edgecolors="#88949f", linewidths=0.6))
         axis.add_collection(LineCollection(links, colors=color, linewidths=1.6))
         axis.scatter(*links[:, 1].T, color=color, s=13, zorder=3)
-        axis.set(xlim=xlim, ylim=ylim, aspect="equal", ylabel="y")
+        axis.set(xlim=xlim, ylim=ylim, aspect="equal", ylabel="Normal distance",
+                 xlabel=f"Distance {direction}")
         axis.set_title(f"{label} mesh", loc="left", weight="bold")
         drift.plot(links[:, 1, 0], links[:, 0, 0] - links[:, 1, 0], ".-",
                    color=color, label=label)
-    dense.plot([lo, hi], [top_y, top_y], color="#ac451e", linewidth=2.2)
-    dense.set_title(f"{labels[1]} mesh   ·   12 × 370 along the outer boundary",
+    dense.plot([0, length], [0, 0], color="#ac451e", linewidth=2.2)
+    dense.set_title(f"{cases[1][0]} mesh   ·   12 × 370 on the outer boundary",
                     loc="left", weight="bold")
     drift.axhline(0, color="#77818b", linewidth=0.7, zorder=0)
-    drift.set(xlabel="Outer node x", ylabel="Inner x − outer x")
-    drift.set_title("Horizontal offset of highlighted edges", loc="left", weight="bold")
+    drift.set(xlabel=f"Distance {direction} from the start of the run",
+              ylabel="Inner − outer tangential offset")
+    drift.set_title("Tangential offset of highlighted edges", loc="left", weight="bold")
     drift.legend(frameon=False)
     drift.grid(axis="y", alpha=0.2)
     fig.savefig(path, dpi=165, bbox_inches="tight")
@@ -171,7 +173,9 @@ def save_plot(path, cases, window, top_y, labels=("Baseline", "Refined")):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--plot", type=Path, help="Save a top-side comparison image.")
+    parser.add_argument("--window", choices=("top-right", "left-lower"), default="top-right",
+                        help="Select a dense run for the offset list and plot.")
+    parser.add_argument("--plot", type=Path, help="Save a comparison image of the selected run.")
     parser.add_argument("--save-refined", type=Path, help="Save the refined mesh as a NumPy archive.")
     parser.add_argument("--compare-refined", type=Path, help="Compare a previous refined mesh with this run.")
     args = parser.parse_args()
@@ -185,7 +189,12 @@ def main():
     hole, _ = sorted(EditorMesh2D.outlines(grid), key=lambda ids: np.ptp(grid.nodes[ids, 0]))
     xy = grid.nodes[hole, :2]
     bounds = np.stack((xy.min(axis=0), xy.max(axis=0)))
-    ring, window = _refined_ring(grid, bounds)
+    ring, windows = _refined_ring(grid, bounds)
+    run = windows[args.window]
+    if args.window == "left-lower":
+        side, tangent, boundary = "left", 1, bounds[0, 0]
+    else:
+        side, tangent, boundary = "top", 0, bounds[1, 1]
     dense = v1.merge_by_adapter(cow, ring)
     cases = []
     inputs = [("Baseline", baseline, cow.element_count + grid.element_count),
@@ -209,20 +218,25 @@ def main():
             np.savez_compressed(file, nodes=dense.nodes, elements=dense.elements, adapter_start=inputs[1][2])
     for label, mesh, adapter_start in inputs:
         fixed_start = _fixed_start(mesh, adapter_start, cow_bounds)
-        links = _cross_edges(mesh, fixed_start, cow_bounds, bounds)
-        _report(label, mesh, fixed_start, links)
-        cases.append((mesh, links))
-
-    labels = tuple(case[0] for case in inputs)
-    for label, (_, sides) in zip(labels, cases):
-        top = sides["top"]
-        in_run = top[(top[:, 1, 0] >= window[0]) & (top[:, 1, 0] <= window[1])]
-        print(f"{label} in top-right window, ordered by increasing outer x")
-        print("  outer x          ", np.round(in_run[:, 1, 0]).astype(int).tolist())
-        print("  inner x - outer x", np.round(in_run[:, 0, 0] - in_run[:, 1, 0]).astype(int).tolist())
+        sides = _cross_edges(mesh, fixed_start, cow_bounds, bounds)
+        _report(label, mesh, fixed_start, sides)
+        links = sides[side]
+        along = links[:, 1, tangent]
+        in_run = links[(along >= run[0] - 1e-6) & (along <= run[-1] + 1e-6)]
+        if side == "left":
+            in_run = in_run[::-1]  # Walk down the left side.
+        cases.append((label, mesh, in_run))
+        coord = "xy"[tangent]
+        print(f"{label} in {args.window} window")
+        print(f"  outer {coord}", np.rint(in_run[:, 1, tangent]).astype(int).tolist())
+        offsets = in_run[:, 0, tangent] - in_run[:, 1, tangent]
+        print(f"  inner {coord} - outer {coord}", np.rint(offsets).astype(int).tolist())
+        widths = np.abs(in_run[:, 0, 1 - tangent] - in_run[:, 1, 1 - tangent])
+        angles = np.degrees(np.arctan2(np.abs(offsets), widths))
+        print("  angle from normal (deg)", angles.round(1).tolist())
     if args.plot:
         args.plot.parent.mkdir(parents=True, exist_ok=True)
-        save_plot(args.plot, cases, window, bounds[1, 1], labels)
+        save_plot(args.plot, cases, run, boundary, side)
 
 
 if __name__ == "__main__":

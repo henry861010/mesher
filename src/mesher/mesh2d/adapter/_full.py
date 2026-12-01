@@ -22,7 +22,7 @@ from ..editor import EditorMesh2D
 from ._full_sources import plan_layer_sources
 from .layer._planning.front import validate_min_expand_ratio
 from ._full_geometry import (_edges, _interface_ids, complement_domains, discover_boundaries,
-                             section_outline_points, validate_fronts)
+                             retryable_corner_front_error, section_contact_indices, section_outline_points, validate_fronts)
 from ._quality import quad_shape
 from ._join_movement import JoinMovement, fixed_ids
 from ._join_transaction import build_joined_layer
@@ -237,8 +237,16 @@ def _build_prepared_layer(working, outline, source, size, **options):
                         count_kind="lower_bound")
     def build(points):
         plan = source if points is reserved else dict(source, join_anchors=points)
-        return _generate_layer_adaptive_mesh(working, outline, size, _prepared_source=plan,
-                                             max_added_elements=1_000_000 - previous_count, **options)
+        kwargs = dict(options, max_added_elements=1_000_000 - previous_count)
+        try:
+            return _generate_layer_adaptive_mesh(working, outline, size, _prepared_source=plan, **kwargs)
+        except QuadLayerError as error:
+            if not plan.get("balanced_outer_targets") or not retryable_corner_front_error(error):
+                raise
+            # The global grid may impose a different parity or element count.
+            # A failed layer is atomic, so try the nearest legal fixed contacts.
+            fallback = dict(plan, balanced_outer_targets={})
+            return _generate_layer_adaptive_mesh(working, outline, size, _prepared_source=fallback, **kwargs)
 
     reserved = source.get("join_anchors", ())
     try:
@@ -484,48 +492,48 @@ def generate_full_adaptive_mesh(
         layer_diagnostics.append(diagnostics)
 
     final_index, final_size = len(sizes) - 1, sizes[-1]
-    fronts, dense_targets, gap_limited = [], [], []
-    for boundary_index, outline in enumerate(outlines):
-        plan = _call(lambda: _world_section_plan(*_prepare_plan(
-                         working, outline, final_size, patterns, ratio, policy, min_expand_ratio=floor,
-                         _prepared_source=sources.prepared[boundary_index],
-                         max_transition_count=max_transition_count, min_size_ratio=min_size_ratio,
-                         max_size_ratio=max_size_ratio,
-                         small_element_size=small_element_size,
-                         small_element_group_count=small_element_group_count,
-                         dense_mapping_angle=dense_mapping_angle, dense_min_gap_ratio=dense_min_gap_ratio)),
-                     stage="final_layer_planning", layer_index=final_index,
-                     boundary_index=boundary_index)
-        fronts.append(_call(lambda: section_outline_points(plan), stage="final_layer_planning",
-                            layer_index=final_index, boundary_index=boundary_index))
-        # Chain positions survive repair-node renumbering when another boundary
-        # is built first. Use the exact canonical contacts sent to the global grid.
-        contacts = {}
-        for record in plan.diagnostics["dense_seams"]:
-            point = plan.seams[record["seam_id"]].points[-1]
-            nearest = int(np.argmin(np.linalg.norm(fronts[-1] - point, axis=1)))
-            contacts[record["source_edge"], record["source_index"]] = nearest
-        dense_targets.append(contacts)
-        gap_limited.append({(r["source_edge"], r["source_index"])
-                            for r in plan.diagnostics["dense_mappings"] if r["gap_limited"]})
-    # Independent normalized frames can restore the same physical support as
-    # adjacent floats. Give every generated front and seam anchor one identity
-    # before any visibility cut adds points to a different boundary.
-    _, fronts, _ = _call(lambda: canonical_geometry(
-        topology.outer_outline, fronts, patterns, policy, fixed_constraints=True),
-        stage="front_canonicalization", layer_index=final_index)
-    dense_targets = [{key: front[index].copy() for key, index in contacts.items()}
-                     for front, contacts in zip(fronts, dense_targets)]
-    validate_fronts(topology, fronts, stage="final_front_validation", layer_index=final_index)
 
-    baseline, regions = [], []
-    for region_index, domain in enumerate(complement_domains(topology, fronts)):
-        lines = pattern_index.regional_lines(domain.outer_outline, policy.absolute)
-        grid = _build_global_grid(final_size, domain.outer_outline, domain.holes, lines,
-                                  policy, final_index, region_index)
-        baseline.append((domain, grid))
-        regions.append((domain, align_remaining_grid(grid, [domain.outer_outline, *domain.holes],
-                                                     lines, final_size, policy.absolute)))
+    def plan_fronts(skip_balance):
+        fronts, contact_indices, gap_limited = [], [], []
+        for boundary_index, outline in enumerate(outlines):
+            plan = _call(lambda: _world_section_plan(*_prepare_plan(
+                             working, outline, final_size, patterns, ratio, policy, min_expand_ratio=floor,
+                             _prepared_source=sources.prepared[boundary_index], _preview_outer_contacts=not skip_balance,
+                             _skip_outer_balance=skip_balance,
+                             max_transition_count=max_transition_count, min_size_ratio=min_size_ratio,
+                             max_size_ratio=max_size_ratio,
+                             small_element_size=small_element_size,
+                             small_element_group_count=small_element_group_count,
+                             dense_mapping_angle=dense_mapping_angle, dense_min_gap_ratio=dense_min_gap_ratio)),
+                         stage="final_layer_planning", layer_index=final_index,
+                         boundary_index=boundary_index)
+            fronts.append(_call(lambda: section_outline_points(plan), stage="final_layer_planning",
+                                layer_index=final_index, boundary_index=boundary_index))
+            # Chain positions survive repair-node renumbering when another boundary
+            # is built first. Use the exact canonical contacts sent to the global grid.
+            contact_indices.append(section_contact_indices(plan, fronts[-1]))
+            gap_limited.append({(r["source_edge"], r["source_index"])
+                                for r in plan.diagnostics["dense_mappings"] if r["gap_limited"]})
+        return fronts, contact_indices, gap_limited
+
+    def sample_regions(fronts):
+        # Independent normalized frames can restore the same physical support as
+        # adjacent floats. Give every generated front and seam anchor one identity
+        # before any visibility cut adds points to a different boundary.
+        _, fronts, _ = _call(lambda: canonical_geometry(
+            topology.outer_outline, fronts, patterns, policy, fixed_constraints=True),
+            stage="front_canonicalization", layer_index=final_index)
+        validate_fronts(topology, fronts, stage="final_front_validation", layer_index=final_index)
+
+        baseline, regions = [], []
+        for region_index, domain in enumerate(complement_domains(topology, fronts)):
+            lines = pattern_index.regional_lines(domain.outer_outline, policy.absolute)
+            grid = _build_global_grid(final_size, domain.outer_outline, domain.holes, lines,
+                                      policy, final_index, region_index)
+            baseline.append((domain, grid))
+            regions.append((domain, align_remaining_grid(grid, [domain.outer_outline, *domain.holes],
+                                                         lines, final_size, policy.absolute)))
+        return fronts, baseline, regions
 
     def complete(final_mesh):
         targets = [None] * len(outlines)
@@ -549,14 +557,19 @@ def generate_full_adaptive_mesh(
             # after both adaptive and global elements have passed final validation.
             target_ids = np.arange(final_mesh.node_count, final_mesh.node_count + len(target), dtype=np.int64)
             final_mesh.nodes = np.vstack((final_mesh.nodes, np.column_stack((target, np.zeros(len(target))))))
+            dense, corners = contact_indices[boundary_index]
+            front = fronts[boundary_index]
+            prepared = sources.prepared[boundary_index]
+            if corners:
+                prepared = dict(prepared, balanced_outer_targets={k: front[i] for k, i in corners.items()})
             result = _call(lambda: _build_prepared_layer(
-                                final_mesh, outline, sources.prepared[boundary_index], final_size, expand_ratio=ratio,
+                                final_mesh, outline, prepared, final_size, expand_ratio=ratio,
                                 tolerance=policy, min_expand_ratio=floor,
                                 pattern_lines=patterns, outline_o=target_ids, fixed_outer_boundary=True,
                                 small_element_size=small_element_size,
                                 small_element_group_count=small_element_group_count,
                                 dense_mapping_angle=dense_mapping_angle, dense_min_gap_ratio=dense_min_gap_ratio,
-                                _dense_seam_targets=dense_targets[boundary_index],
+                                _dense_seam_targets={k: front[i] for k, i in dense.items()},
                                 _dense_gap_limited=gap_limited[boundary_index]),
                            stage="final_layer_construction", layer_index=final_index,
                            boundary_index=boundary_index)
@@ -566,19 +579,33 @@ def generate_full_adaptive_mesh(
         validate(completed, outer_ids, events)
         return completed, outer_ids, current, diagnostics, global_diagnostics
 
-    while True:
-        aligned = [i for i, (_, grid) in enumerate(regions) if grid is not baseline[i][1]]
+    def build_fixed_layers():
+        while True:
+            aligned = [i for i, (_, grid) in enumerate(regions) if grid is not baseline[i][1]]
+            try:
+                trial = Mesh2D(working.nodes, working.elements) if aligned or moved_contacts else working
+                return complete(trial)
+            except QuadLayerError as error:
+                if not aligned:
+                    raise
+                boundary = error.context.get("boundary_index")
+                failed = [i for i in aligned if boundary is not None and
+                          boundary in (regions[i][0].boundary_index, *regions[i][0].hole_boundary_indices)]
+                for i in failed or aligned:
+                    regions[i] = baseline[i]
+
+    for skip_balance in (False, True):
+        fronts, contact_indices, gap_limited = plan_fronts(skip_balance)
+        moved_contacts = any(corners for _, corners in contact_indices)
         try:
-            result = complete(Mesh2D(working.nodes, working.elements) if aligned else working)
+            fronts, baseline, regions = sample_regions(fronts)
+            result = build_fixed_layers()
             break
-        except QuadLayerError as error:
-            if not aligned:
+        except (QuadLayerError, GeometryToleranceError) as error:
+            if skip_balance or not moved_contacts or not retryable_corner_front_error(error):
                 raise
-            boundary = error.context.get("boundary_index")
-            failed = [i for i in aligned if boundary is not None and
-                      boundary in (regions[i][0].boundary_index, *regions[i][0].hole_boundary_indices)]
-            for i in failed or aligned:
-                regions[i] = baseline[i]
+            # Rebuild the remainder and every fixed interface from the original
+            # final-layer state when an optional contact made them infeasible.
     completed, outer_ids, current, diagnostics, global_diagnostics = result
     layer_outlines.append(current)
     active.append([dict(boundary_indices=[i], closed=True, nodes=o) for i, o in enumerate(current)])

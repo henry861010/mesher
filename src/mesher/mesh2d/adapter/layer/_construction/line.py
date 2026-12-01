@@ -9,7 +9,8 @@ import numpy as np
 from .._limits import ElementLimitExceeded, check_element_limit, section_element_lower_bound
 from .._line_policy import DEFAULT_MAX_TRANSITION_COUNT, validate_line_parameters
 from .aligned import plan_resampled, proportional_front
-from .fixed import local_fixed_patch, rematch_allowance, rematch_fixed, rematch_needed
+from .bridges import score_patch
+from .fixed import unit_paths
 from .sampling import LineSampling
 from .strip import build_strip, fixed_cut_plans
 from .sublayers import build_sublayers
@@ -30,7 +31,8 @@ def plan_line(source: np.ndarray, outer: np.ndarray, left: np.ndarray,
               proportional_cuts: bool = False,
               allow_parity_split: bool = False,
               _sampling_cache: dict | None = None,
-              _defer_fixed_rematch: bool = False) -> list[SectionPatch]:
+              _numeric_tol: float = 0.,
+              _seed_only: bool = False) -> list[SectionPatch]:
     """Build bounded alternatives for one pair of prescribed section seams.
 
     Fixed fronts supply exact vertices. Resampleable fronts supply mandatory
@@ -67,7 +69,7 @@ def plan_line(source: np.ndarray, outer: np.ndarray, left: np.ndarray,
     strips = partial(_strip_candidates, h=h, tol=tol, cap=cap, min_ratio=min_ratio,
                      max_ratio=max_ratio, size_band_active=size_band_active,
                      fixed_outer_boundary=fixed_outer_boundary, allow_parity_split=allow_parity_split,
-                     proportional_cuts=proportional_cuts, stats=stats)
+                     proportional_cuts=proportional_cuts, stats=stats, seed_only=_seed_only, numeric_tol=_numeric_tol)
     if dense_sublayers:
         options = build_sublayers(source, outer, left, right, strips, max_added_elements)
     else:
@@ -75,14 +77,14 @@ def plan_line(source: np.ndarray, outer: np.ndarray, left: np.ndarray,
         options = strips(source, outer, left, right, cache=cache, max_added_elements=max_added_elements)
     candidates = []
     for patch in options:
-        if fixed_outer_boundary and not dense_sublayers and not _defer_fixed_rematch and rematch_needed(patch, tol):
-            budget = len(patch.quads) + rematch_allowance(len(patch.quads))
-            if max_added_elements is not None:
-                budget = min(budget, max_added_elements)
-            patch = rematch_fixed(patch, tol, cache["unit_geometry"], stats, budget)
         candidates.append(patch)
-        if best_only:
+        if _seed_only:
             break
+        score = score_patch(patch)
+        if score[0] == 0. and score[2] <= -1. + 1.e-14 and patch.size_error <= 1.e-28:
+            break
+    if best_only and candidates and not _seed_only:
+        candidates = [min(candidates, key=score_patch)]
     for patch in candidates:
         patch.diagnostics.update(stats)
     return candidates
@@ -90,12 +92,12 @@ def plan_line(source: np.ndarray, outer: np.ndarray, left: np.ndarray,
 
 def _strip_candidates(source, outer, left, right, *, h, tol, cap, min_ratio, max_ratio,
                       size_band_active, fixed_outer_boundary, allow_parity_split, proportional_cuts,
-                      stats, cache, max_added_elements):
+                      stats, cache, max_added_elements, seed_only, numeric_tol):
     """Yield valid single-strip patches in the projection planner's preferred order."""
     parity_split = None
     if allow_parity_split and size_band_active and min_ratio is not None and not fixed_outer_boundary:
         if "sampling" not in cache:
-            cache["sampling"] = LineSampling(source, outer, h, tol, cap, min_ratio, max_ratio)
+            cache["sampling"] = LineSampling(source, outer, h, tol, cap, min_ratio, max_ratio, numeric_tol=numeric_tol)
         parity_split = cache["sampling"].split_for_parity(len(left), len(right), max_added_elements)
 
     if parity_split is not None:
@@ -112,15 +114,13 @@ def _strip_candidates(source, outer, left, right, *, h, tol, cap, min_ratio, max
     else:
         plans = plan_resampled(source, outer, left, right, h, tol, cap, min_ratio, max_ratio,
                                size_band_active=size_band_active, proportional_cuts=proportional_cuts,
-                               cache=cache, max_added_elements=max_added_elements)
+                               cache=cache, max_added_elements=max_added_elements, numeric_tol=numeric_tol)
 
     build_cache = cache.setdefault("unit_geometry", {})
     yielded = False
     limit_error = None
-    last_fixed_plan = None
+    searched = set()
     for front, cuts in plans:
-        if fixed_outer_boundary:
-            last_fixed_plan = cuts
         stats["outer_count_attempts"] += 1
         cut_stations = None
         if proportional_cuts:
@@ -131,32 +131,36 @@ def _strip_candidates(source, outer, left, right, *, h, tol, cap, min_ratio, max
             cut_stations = sampling.source_positions
         gaps = np.linalg.norm(np.diff(front[:, :2], axis=0), axis=1)
         size_error = float(np.mean((gaps / h - 1) ** 2))
+        options = []
         try:
-            patch = build_strip(source, front, left, right, cuts, size_error, tol,
-                                cache=build_cache, stats=stats, max_added_elements=max_added_elements,
-                                cap=None if fixed_outer_boundary else cap, cut_stations=cut_stations)
+            seed = build_strip(source, front, left, right, cuts, size_error, tol,
+                               cache=build_cache, stats=stats, max_added_elements=max_added_elements,
+                               cap=None if fixed_outer_boundary else cap, cut_stations=cut_stations)
         except ElementLimitExceeded as error:
             limit_error = error
-            continue
-        if patch is None:
-            continue
-        if fixed_outer_boundary:
-            patch.diagnostics["size_band_active"] = False
-        else:
-            sampling = split_sampling if parity_split is not None else cache["sampling"]
-            sampling.validate_sample(patch.nodes[patch.outer_ids])
-            patch.diagnostics.update(sampling.diagnostics, line_sampling="projection")
-            if parity_split is not None:
-                patch.diagnostics["parity_split_index"] = parity_split[0]
-        yielded = True
-        yield patch
-    if not yielded and last_fixed_plan is not None and min(len(source), len(outer)) > 2:
-        # The two directed sweeps can both be over budget or unbuildable.
-        patch = local_fixed_patch(source, outer, left, right, last_fixed_plan, size_error,
-                                  tol, build_cache, stats, max_added_elements)
-        if patch is not None:
-            patch.diagnostics["size_band_active"] = False
+            seed = None
+        if seed is not None:
+            options.append(seed)
+        key = front.tobytes()
+        lower = section_element_lower_bound(len(source) - 1, len(front) - 1, len(left), len(right))
+        optimal = seed is not None and len(seed.quads) == lower and score_patch(seed)[0] == 0.
+        if not seed_only and key not in searched and not optimal:
+            searched.add(key)
+            path = cuts if seed is None else [(0, 0), *map(tuple, seed.diagnostics["internal_cuts"]),
+                                              (len(source) - 1, len(front) - 1)]
+            options.extend(unit_paths(source, front, left, right, path, size_error, tol,
+                                      build_cache, stats, max_added_elements, assemble=build_strip,
+                                      cap=None if fixed_outer_boundary else cap, cut_stations=cut_stations))
+        for patch in options:
+            if fixed_outer_boundary:
+                patch.diagnostics["size_band_active"] = False
+            else:
+                sampling = split_sampling if parity_split is not None else cache["sampling"]
+                sampling.validate_sample(patch.nodes[patch.outer_ids])
+                patch.diagnostics.update(sampling.diagnostics, line_sampling="projection")
+                if parity_split is not None:
+                    patch.diagnostics["parity_split_index"] = parity_split[0]
+            yielded = True
             yield patch
-            return
     if not yielded and limit_error is not None:
         raise limit_error

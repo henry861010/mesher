@@ -31,10 +31,23 @@ COW_TO_STIFFENER = 3000
 STIFFENER_WIDTH = 4000
 STIFFENER_TO_SBT = 200
 
+def _get_package_patterns():
+    with JSON_PATH.open(encoding="utf-8") as file:
+        return json.load(file)
+
+
 def _get_die_boxes():
-    with open(JSON_PATH, 'r', encoding='utf-8') as file:
-        data = json.load(file)
-    return [value for value in data.values()]
+    """Only the top-level die and HBM footprints define the UF and corner seeds."""
+    return [box for name, box in _get_package_patterns().items()
+            if name.rsplit("-", 1)[0] in {"die1", "die2", "die3", "hbm"}]
+
+
+def _get_package_pattern_lines():
+    lines = []
+    for x1, y1, x2, y2 in _get_package_patterns().values():
+        corners = [(x1, y1), (x2, y1), (x2, y2), (x1, y2)]
+        lines.extend(zip(corners, corners[1:] + corners[:1]))
+    return lines
 
 
 def _get_die_uf_region(die_boxes, gap=UF_GAP):
@@ -118,17 +131,8 @@ def _get_cow_outline():
 def get_cow_mesh() -> Mesh2D:
     cow_outline = _get_cow_outline()
 
-    pattern_lines = []
-
-    # die pattern
+    pattern_lines = _get_package_pattern_lines()
     die_boxes = _get_die_boxes()
-    for x1, y1, x2, y2 in die_boxes:
-        pattern_lines.extend([
-            ((x1, y1), (x2, y1)),
-            ((x2, y1), (x2, y2)),
-            ((x2, y2), (x1, y2)),
-            ((x1, y2), (x1, y1)),
-        ])
 
     # fillet pattern
     pattern_lines.extend(_get_fillet_pattern_lines(die_boxes))

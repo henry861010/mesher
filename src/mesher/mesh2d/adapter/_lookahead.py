@@ -1,4 +1,4 @@
-"""Reserve the endpoints of visible, reachable opposed fronts before sampling."""
+"""Forecast free layer growth and reserve opposed-front endpoints before sampling."""
 from __future__ import annotations
 
 from collections import defaultdict
@@ -20,13 +20,10 @@ def front_sides(points, owners):
             yield Side(tuple(p), tuple(q), owner)
 
 
-def contact_anchors(domain, sides, size, patterns, ratio, floor, policy):
-    """Return only overlap endpoints interior to a side that needs a new sample."""
-    sides = _merge_sides(sides)
+def _contact_sides(sides, size, patterns, ratio, floor, tol):
     owners = {s.owner for s in sides}
     if len(owners) < 2:
-        return {}
-    tol = policy.absolute
+        return []
     # A skipped guide can restart the search window. In that mode only
     # the actual visibility planner provides an upper bound on reach.
     if not (floor and len(patterns)):
@@ -40,13 +37,23 @@ def contact_anchors(domain, sides, size, patterns, ratio, floor, policy):
             else:
                 lower[i, normal] -= reach
         nearby = BoxIndex(lower, upper, tol)
-        sides = [s for i, s in enumerate(sides)
-                 if any(sides[j].owner != s.owner and sides[j].axis == s.axis
-                        and sides[j].normal != s.normal for j in nearby.query(lower[i], upper[i]))]
-        if not sides:
-            return {}
-    space = GrowthSpace.from_loops(domain, policy)
-    sweeps, _ = _advance(sides, size, patterns, ratio, floor or 0., policy, space, None)
+        opposed = [s for i, s in enumerate(sides)
+                   if any(sides[j].owner != s.owner and sides[j].axis == s.axis
+                          and sides[j].normal != s.normal for j in nearby.query(lower[i], upper[i]))]
+        if not opposed:
+            return []
+        # A guide seen at a convex corner can change an opposed side's reach.
+        # Keep its owner's adjacent sides until the advances have been resolved.
+        if len(patterns):
+            owners = {side.owner for side in opposed}
+            sides = [side for side in sides if side.owner in owners]
+        else:
+            sides = opposed
+    return sides
+
+
+def _overlap_anchors(sides, sweeps, size, space, tol):
+    """Return only overlap endpoints interior to a side that needs a new sample."""
     strips = [s for s in sweeps if len(s.expanding_axes) == 1]
     if not strips:
         return {}
@@ -103,19 +110,95 @@ def contact_anchors(domain, sides, size, patterns, ratio, floor, policy):
     return {owner: sorted(points) for owner, points in result.items()}
 
 
+def _free_depths(sweeps, crossing, space, tol):
+    """Exclude competing footprints where repair or contact may change ownership."""
+    if not sweeps:
+        return {}
+    boxes = np.asarray([s.bounds for s in sweeps])
+    index = BoxIndex(boxes[:, :2], boxes[:, 2:], tol)
+    result = defaultdict(list)
+    for i, sweep in enumerate(sweeps):
+        side = sweep.side
+        axis, normal = side.axis, 1 - side.axis
+        support = side.start[normal]
+        if len(sweep.expanding_axes) != 1 or (side.owner, axis, support, side.normal) not in crossing:
+            continue
+        low, high = boxes[i, :2], boxes[i, 2:]
+        depth = high[normal] - low[normal]
+        blocked = []
+        for j in index.query(low, high):
+            if j == i:
+                continue
+            start, end = boxes[j, :2], boxes[j, 2:]
+            far = end[normal] if side.normal > 0 else start[normal]
+            if side.normal * (far - support) > tol and end[axis] - start[axis] > tol:
+                blocked.append((start[axis], end[axis]))
+        blocked.sort()
+        for span in space.intervals(side.start, side.end, side.normal, (), reach=depth):
+            usable = min(span.clearance, depth)
+            if usable <= tol:
+                continue
+            lo = span.lo
+            for start, end in blocked:
+                if start >= span.hi:
+                    break
+                if start > lo + tol:
+                    result[side.owner].append((axis, support, lo, start, usable))
+                lo = max(lo, end)
+            if span.hi > lo + tol:
+                result[side.owner].append((axis, support, lo, span.hi, usable))
+    return result
+
+
+def forecast_fronts(domain, sides, size, patterns, ratio, floor, policy, *, reserve=True, coarsen=True):
+    """Forecast reservations and reliable normal depths on the current world front."""
+    sides = _merge_sides(sides)
+    tol = policy.absolute
+    opposed = _contact_sides(sides, size, patterns, ratio, floor, tol) if reserve else []
+    crossing = set()
+    if coarsen and len(patterns):
+        for side in sides:
+            hits = patterns.query(np.minimum(side.start, side.end), np.maximum(side.start, side.end), tol)
+            if np.any(patterns.axes[hits] != side.axis):
+                crossing.add((side.owner, side.axis, side.start[1 - side.axis], side.normal))
+    if not (opposed or crossing):
+        return {}, {}
+    space = GrowthSpace.from_loops(domain, policy)
+    anchors, sweeps = {}, []
+    if opposed:
+        sweeps, _ = _advance(opposed, size, patterns, ratio, floor or 0., policy, space, None)
+        anchors = _overlap_anchors(opposed, sweeps, size, space, tol)
+    # Mid-span clearance is uniform only for orthogonal barriers. An optional
+    # coarsening prediction must not turn an uncertain next layer into a failure.
+    if not crossing or len(space.oblique):
+        return anchors, {}
+    if len(opposed) != len(sides):
+        try:
+            sweeps, _ = _advance(sides, size, patterns, ratio, floor or 0., policy, space, None)
+        except QuadLayerError:
+            return anchors, {}
+    return anchors, _free_depths(sweeps, crossing, space, tol)
+
+
+def contact_anchors(domain, sides, size, patterns, ratio, floor, policy):
+    return forecast_fronts(domain, sides, size, patterns, ratio, floor, policy, coarsen=False)[0]
+
+
 def reserve_ordinary_fronts(prepared, topology, size, patterns, ratio, floor):
-    if len(prepared) < 2:
+    for source in prepared:
+        source.pop("line_coarsen_depths", None)
+    if len(prepared) < 2 and not len(patterns):
         return
     fronts = [data["front"] * data["scale"] + data["origin"] for data in prepared]
     for domain in complement_domains(topology, fronts):
         owners = list(domain.hole_boundary_indices)
         if domain.boundary_index is not None:
             owners.append(domain.boundary_index)
-        if len(owners) < 2:
-            continue
         sides = [s for i in owners for s in front_sides(fronts[i], [i] * len(fronts[i]))]
-        for i, points in contact_anchors(domain, sides, size, patterns, ratio, floor,
-                                        topology.tolerance).items():
+        anchors, depths = forecast_fronts(domain, sides, size, patterns, ratio, floor, topology.tolerance)
+        for i, spans in depths.items():
+            prepared[i]["line_coarsen_depths"] = spans
+        for i, points in anchors.items():
             prepared[i]["join_anchors"] = points
 
 

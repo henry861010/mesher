@@ -41,6 +41,30 @@ def full_expand_size(element_size: float) -> float:
     return 0.5 * element_size
 
 
+def retryable_corner_front_error(error):
+    """A different generated front can resolve these downstream feasibility failures."""
+    code = getattr(error, "code", "")
+    return code.startswith("unmeshable_") or code in {
+        "ambiguous_geometry", "fixed_constraint_conflict", "feature_below_resolution",
+        "topology_change", "global_meshing_failed", "invalid_full_mesh", "invalid_section_boundary",
+        "unsupported_boundary_parity", "unsupported_pattern_layout", "fixed_boundary_conflict",
+        "line_constraints_infeasible", "join_quality", "element_limit_exceeded",
+    }
+
+
+def section_contact_indices(plan, front):
+    """Locate chosen section endpoints before the global grid canonicalizes the front."""
+    def locate(records, first, second):
+        contacts = {}
+        for record in records:
+            point = plan.seams[record["seam_id"]].points[-1]
+            contacts[record[first], record[second]] = int(np.argmin(np.linalg.norm(front - point, axis=1)))
+        return contacts
+
+    return (locate(plan.diagnostics["dense_seams"], "source_edge", "source_index"),
+            locate(plan.diagnostics.get("balanced_outer_contacts", ()), "corner", "side"))
+
+
 def section_outline_points(plan) -> np.ndarray:
     """Collect the complete planned front, including all section seam anchors."""
     if plan.front_anchors is not None:

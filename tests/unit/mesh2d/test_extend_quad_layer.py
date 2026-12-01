@@ -304,9 +304,11 @@ class ExtendQuadLayerTests(unittest.TestCase):
         for name, patterns in cases.items():
             with self.subTest(name=name):
                 mesh, outline = _rectangle()
+                target = _target_ids(mesh, [[-.8, -.8], [-.8, 3.8], [4.8, 3.8], [4.8, -.8]])
                 snapshot = self._snapshot(mesh)
                 with self.assertRaises(QuadLayerError) as caught:
-                    generate_layer_adaptive_mesh(mesh, outline, 0.8, pattern_lines=patterns)
+                    generate_layer_adaptive_mesh(mesh, outline, 0.8, outline_o=target,
+                                                 pattern_lines=patterns)
                 self.assertEqual(caught.exception.code, "unsupported_pattern_layout")
                 self.assert_unchanged(mesh, snapshot)
 

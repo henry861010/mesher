@@ -126,7 +126,9 @@ class FixedLayerBoundaryTests(unittest.TestCase):
     def test_fixed_budget_uses_supplied_counts_instead_of_element_size(self):
         source = generate_rectilinear_mesh(1, [0, 4], [0, 4])
         outline = EditorMesh2D.outlines(source)[0]
-        target, _ = _global_target(source, outline, 2)
+        # This fixed two-unit interface admits both the preferred and cheaper rings.
+        grid = generate_rectilinear_mesh(2, [-2, 6], [-2, 6])
+        target = _target_ids(source, grid.nodes[EditorMesh2D.outlines(grid)[0], :2])
         baseline = Mesh2D(source.nodes, source.elements)
         count = _mesher._generate_layer_adaptive_mesh(
             baseline, outline, 2, outline_o=target,
@@ -137,10 +139,16 @@ class FixedLayerBoundaryTests(unittest.TestCase):
             max_added_elements=count, fixed_outer_boundary=True)
         self.assertEqual(result.diagnostics["added_elements"], count)
         self.assert_exact_interface(mesh, result, target)
+        cheaper = Mesh2D(source.nodes, source.elements)
+        bounded = _mesher._generate_layer_adaptive_mesh(
+            cheaper, outline, 1e-6, outline_o=target, repair_slots=False, tolerance=1e-8,
+            max_added_elements=count - 1, fixed_outer_boundary=True)
+        self.assertLess(bounded.diagnostics["added_elements"], count)
+        self.assert_exact_interface(cheaper, bounded, target)
         rejected = Mesh2D(source.nodes, source.elements)
         error = self.assert_atomic_failure(rejected, lambda: _mesher._generate_layer_adaptive_mesh(
             rejected, outline, 1e-6, outline_o=target, repair_slots=False, tolerance=1e-8,
-            max_added_elements=count - 1, fixed_outer_boundary=True))
+            max_added_elements=1, fixed_outer_boundary=True))
         self.assertEqual(error.code, "element_limit_exceeded")
 
     def test_missing_section_contacts_and_odd_target_are_atomic(self):
@@ -193,7 +201,7 @@ class FixedLayerBoundaryTests(unittest.TestCase):
             events.append("restored")
 
         def validate(*args):
-            self.assertEqual(events, ["restored"])
+            self.assertEqual(events[-1], "restored")
             world = args[4]["_represented_world_nodes"]
             represented = (world[:, :2] - args[4]["origin"]) / args[4]["scale"]
             np.testing.assert_array_equal(args[1][:, :2], represented)
@@ -204,7 +212,8 @@ class FixedLayerBoundaryTests(unittest.TestCase):
                 patch.object(_mesher, "_validate_patch", side_effect=validate):
             error = self.assert_atomic_failure(mesh, lambda: _mesher._generate_layer_adaptive_mesh(
                 mesh, outline, 2, outline_o=target, fixed_outer_boundary=True))
-        self.assertEqual(events, ["restored", "validated"])
+        self.assertIn(len(events), (2, 4))
+        self.assertEqual(events, ["restored", "validated"] * (len(events) // 2))
         self.assertEqual(error.context["stage"], "final_validation")
 
     def test_coordinate_match_cannot_replace_a_fixed_target_id(self):

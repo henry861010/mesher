@@ -30,11 +30,11 @@ class AdapterFEMRegressionTests(unittest.TestCase):
 
     def test_nonuniform_transition_temperature(self):
         cases = (
-            ({}, "ed3c7764065ceeea1208b5adfc49c4d030b56c38b516363ca903bdd9227244b6",
-             129.09546941727265),
+            ({}, "bb66b356d3dbad1ec669a253e5c8f053f20f2839129431a0e9f5755d8aa8d20c",
+             130.26150649224394),
             ({"min_size_ratio": .5, "max_size_ratio": 1.25},
-             "af5aa783f66fcd86def9ebe64ee30ed058abdab142ca904ddd34540a8d1c2762",
-             128.05851863492813),
+             "9a90ad22f73b061147418a7abd1e977328de76b15b5a51044843dd0a52e42be0",
+             130.53567591985944),
         )
         for (options, expected_topology, expected_temperature), scale in product(cases, (1., .01, 25.4)):
             with self.subTest(options=options, scale=scale):

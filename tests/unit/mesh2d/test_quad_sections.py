@@ -4,11 +4,13 @@ import unittest
 import numpy as np
 
 from mesher import Mesh2D
+from mesher.mesh2d.adapter import plan_quad_sections
 from mesher.mesh2d.adapter.layer._geometry import area
 from mesher.mesh2d.adapter.layer._mesher import _front, _prepare, _validate_old_patterns
 from mesher.mesh2d.adapter.layer._planning.sections import partition_sections, section_polygon
 from mesher.mesh2d.adapter.layer._types import QuadLayerError
 from mesher.mesh2d.editor import EditorMesh2D
+from tests.unit.mesh2d.test_extend_quad_layer import _target_ids
 
 
 def _cells(cells):
@@ -87,8 +89,9 @@ class QuadSectionsTests(unittest.TestCase):
         for patterns in cases:
             with self.subTest(patterns=patterns):
                 mesh, outline = _cells({(x, y) for x in range(4) for y in range(3)})
+                target = _target_ids(mesh, [[-.8, -.8], [-.8, 3.8], [4.8, 3.8], [4.8, -.8]])
                 with self.assertRaises(QuadLayerError) as caught:
-                    _plan(mesh, outline, .8, patterns)
+                    plan_quad_sections(mesh, outline, .8, pattern_lines=patterns, outline_o=target)
                 self.assertEqual(caught.exception.code, 'unsupported_pattern_layout')
 
     def test_source_only_touching_reservations_are_not_silently_omitted(self):

@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from mesher.mesh2d.adapter.layer._construction.sections import seam_states, solve_section_ring
+from mesher.mesh2d.adapter.layer._construction.ring import select_patches
 from mesher.mesh2d.adapter.layer._types import QuadLayerError
 
 
@@ -23,6 +24,33 @@ def _candidate(error=0.0, quality=1.0, alignment=0.0, angle=0.0):
 
 
 class SectionRingTests(unittest.TestCase):
+    def test_budgeted_physical_scores_match_exhaustive_closed_rings(self):
+        sections, _ = _ring()
+        for section in sections:
+            section.kind = "LINE"
+
+        def candidate(angle, shear, jacobian, count):
+            return SimpleNamespace(diagnostics={"bridge_score": (angle, shear, -jacobian, count)})
+
+        # Spending cells on the easy first side can prevent the second side
+        # from straightening. A cheap but incompatible seam cannot close.
+        choices = [
+            {(2, 2): [candidate(5., .01, .9, 7), candidate(20., .1, .4, 3)],
+             (2, 3): [candidate(0., 0., 1., 1)]},
+            {(2, 2): [candidate(70., 2., .9, 3), candidate(25., .2, .3, 8)]},
+            {(2, 2): [candidate(12., .1, .8, 2), candidate(12., .2, 1., 1)]},
+        ]
+        for budget in range(7, 19):
+            with self.subTest(budget=budget):
+                def score(patches):
+                    angles, errors, jacobians, counts = zip(*(p.diagnostics["bridge_score"] for p in patches))
+                    return max(angles), sum(errors), max(jacobians), sum(counts)
+                legal = (score(p) for p in product(*(row[2, 2] for row in choices)))
+                expected = min(key for key in legal if key[-1] <= budget)
+                result = select_patches(sections, choices, 7, budget)
+                self.assertTrue(all(pair == (2, 2) for pair, _ in result))
+                self.assertEqual(score([p for _, p in result]), expected)
+
     def test_solver_tries_second_initial_state_to_close(self):
         sections, states = _ring()
         options = [{(3, 2): _candidate()}, {(2, 3): _candidate()}, {(3, 3): _candidate()}]

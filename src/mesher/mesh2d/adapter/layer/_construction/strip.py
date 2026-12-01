@@ -38,7 +38,8 @@ def _nearest(values, target, low, high, step=1):
     index = int(np.searchsorted(values, target))
     upper = min(high, max(low, index + (low - index) % step))
     lower = max(low, upper - step)
-    return lower if abs(values[lower] - target) <= abs(values[upper] - target) else upper
+    margin = 64 * np.finfo(float).eps * max(abs(values[0]), abs(values[-1]), abs(target))
+    return lower if abs(values[lower] - target) <= abs(values[upper] - target) + margin else upper
 
 
 def _sweep(source_xy, outer_xy, left, right, tol, cap):
@@ -94,7 +95,7 @@ def _sweep(source_xy, outer_xy, left, right, tol, cap):
             # A full cut is preferable to building a single all-subdivided cap
             # when the strip has an admissible interior cut.
             isolated = start == 0 and end == a and min(a, b, left, right) > 1
-            options.append((isolated, slope, end, index))
+            options.append((isolated, round(float(slope), 12), end, index))
         if not options:
             return None
         _, _, start, position = min(options)
@@ -136,7 +137,7 @@ def fixed_cut_plans(source, outer, left, right, tol, cap=None, *, cut_stations=N
 
     def score(cuts):
         mean, peak = _shear_metrics(source_xy, outer_xy, cuts[1:-1], tol)
-        return peak, mean, -len(cuts), cuts
+        return round(peak, 12), round(mean, 12), -len(cuts), cuts
 
     yield from sorted(candidates, key=score)
 
@@ -266,8 +267,56 @@ def _adjacent_cuts(pairs, at, source_xy, outer_xy, tol, cap, cut_stations=None):
     return [(a, b) for _, a, b in sorted(options)[:2]]
 
 
+def strip_unit_builder(source, outer, left, right, assignment_x, outer_xy, tol, *, cache, stats, cap):
+    """Return the same exact-endpoint unit constructor used by search and final assembly."""
+    # Several seam states can have precisely the same interior unit in the
+    # same world frame. Such units share the already validated restored patch.
+    world_units = cache.setdefault("world_units", {}) if cache is not None else {}
+
+    def construct(start, end, predefined=None):
+        i, j = start
+        ni, nj = end
+        entry = left if i == 0 else np.asarray((source[i], outer[j]))
+        exit_ = right if ni == len(source) - 1 else np.asarray((source[ni], outer[nj]))
+        ns, no = int(ni - i), int(nj - j)
+        if (min(ns, no) > 2 or (ns + no + len(entry) + len(exit_)) % 2
+                or (cap is not None and ns > cap * no)):
+            raise ValueError("illegal LINE unit boundary counts")
+        if predefined is not None:
+            return predefined
+        sides = (source[i:ni + 1], exit_, outer[j:nj + 1][::-1], entry[::-1])
+        key = (tol, cap, *(side.tobytes() for side in sides))
+        if key in world_units:
+            return world_units[key]
+        if ns == no == 1 and len(entry) == len(exit_) == 2:
+            unit = _direct_quads(source, outer, np.asarray([start, end]), np.array([0]), tol)[0]
+            stats["direct_quad_count"] = stats.get("direct_quad_count", 0) + 1
+            world_units[key] = unit
+            return unit
+        isolated = min(map(len, sides)) > 2
+        capped_pair = cap is not None and no == 2 and ns > no
+        if isolated or capped_pair or (cap == 1 and ns == 2 and no > ns):
+            # Also handles an isolated short cap whose four edges are all
+            # split: whichever longitudinal chain has two segments supplies
+            # a one-segment side to each child.
+            if no <= ns:
+                v = 1
+                u = _edge_assignment(assignment_x[i:ni + 1], outer_xy[j:nj + 1, 0], cap)[0]
+            else:
+                u = 1
+                v = _nearest(outer_xy[j:nj + 1, 0], assignment_x[i + 1], 1, no - 1)
+            unit = _paired_unit(sides, u, v, tol, cache, stats)
+        else:
+            stats["unit_trial_count"] = stats.get("unit_trial_count", 0) + 1
+            unit = build_unit_patch(sides, tol, _cache=cache)
+        world_units[key] = unit
+        return unit
+
+    return construct
+
+
 def build_strip(source, outer, left, right, cuts, size_error, tol, *, cache, stats,
-                max_added_elements=None, cap=None, cut_stations=None):
+                max_added_elements=None, cap=None, cut_stations=None, allow_repair=True):
     """Build one fixed partition, returning None for an unbuildable geometry."""
     source, outer, left, right = map(xyz_chain, (source, outer, left, right))
     pairs = np.asarray(cuts, dtype=np.int64)
@@ -292,54 +341,21 @@ def build_strip(source, outer, left, right, cuts, size_error, tol, *, cache, sta
     except ValueError:
         single = {}
     stats["direct_quad_count"] = stats.get("direct_quad_count", 0) + len(single)
-    # Several seam states can have precisely the same interior unit in the
-    # same world frame. Such units share the already validated restored patch.
-    world_units = cache.setdefault("world_units", {}) if cache is not None else {}
-
-    def construct(k, start, end, predefined=None):
-        i, j = start
-        ni, nj = end
-        entry = left if k == 0 else np.asarray((source[i], outer[j]))
-        exit_ = right if k == len(sizes) - 1 else np.asarray((source[ni], outer[nj]))
-        ns, no = int(ni - i), int(nj - j)
-        if (min(ns, no) > 2 or (ns + no + len(entry) + len(exit_)) % 2
-                or (cap is not None and ns > cap * no)):
-            raise ValueError("illegal LINE unit boundary counts")
-        if predefined is not None:
-            return predefined
-        sides = (source[i:ni + 1], exit_, outer[j:nj + 1][::-1], entry[::-1])
-        key = (tol, cap, *(side.tobytes() for side in sides))
-        if key in world_units:
-            return world_units[key]
-        isolated = min(map(len, sides)) > 2
-        capped_pair = cap is not None and no == 2 and ns > no
-        if isolated or capped_pair or (cap == 1 and ns == 2 and no > ns):
-            # Also handles an isolated short cap whose four edges are all
-            # split: whichever longitudinal chain has two segments supplies
-            # a one-segment side to each child.
-            if no <= ns:
-                v = 1
-                u = _edge_assignment(assignment_x[i:ni + 1], outer_xy[j:nj + 1, 0], cap)[0]
-            else:
-                u = 1
-                v = _nearest(outer_xy[j:nj + 1, 0], assignment_x[i + 1], 1, no - 1)
-            unit = _paired_unit(sides, u, v, tol, cache, stats)
-        else:
-            stats["unit_trial_count"] = stats.get("unit_trial_count", 0) + 1
-            unit = build_unit_patch(sides, tol, _cache=cache)
-        world_units[key] = unit
-        return unit
+    construct = strip_unit_builder(source, outer, left, right, assignment_x, outer_xy, tol,
+                                   cache=cache, stats=stats, cap=cap)
 
     quad_count = 0
     for k in range(len(units)):
         if units[k] is not None:  # Already built as the second owner of a repaired cut.
             continue
         try:
-            units[k] = construct(k, pairs[k], pairs[k + 1], single.get(k))
+            units[k] = construct(pairs[k], pairs[k + 1], single.get(k))
             quad_count += len(units[k].quads)
         except (GeometryToleranceError, ElementLimitExceeded):
             raise
         except ValueError:
+            if not allow_repair:
+                return None
             repaired = False
             repair_limit = None
             for at in (k + 1, k):
@@ -348,8 +364,8 @@ def build_strip(source, outer, left, right, cuts, size_error, tol, *, cache, sta
                 for replacement in _adjacent_cuts(pairs, at, source_xy, outer_xy, tol, cap, cut_stations):
                     stats["local_repair_count"] = stats.get("local_repair_count", 0) + 1
                     try:
-                        first = construct(at - 1, pairs[at - 1], replacement)
-                        second = construct(at, replacement, pairs[at + 1])
+                        first = construct(pairs[at - 1], replacement)
+                        second = construct(replacement, pairs[at + 1])
                     except (GeometryToleranceError, ElementLimitExceeded):
                         raise
                     except ValueError:

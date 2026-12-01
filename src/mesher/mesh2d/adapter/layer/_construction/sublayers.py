@@ -47,7 +47,7 @@ def _join(inner, outer):
     alignment = sum(n * p.alignment_error for n, p in zip(n_cuts, (inner, outer))) / max(1, sum(n_cuts))
     # Sampling diagnostics describe the final front. The outer strip's cut
     # indices refer to the midline and cannot index the original source.
-    diagnostics = {k: v for k, v in outer.diagnostics.items() if k != "internal_cuts"}
+    diagnostics = {k: v for k, v in outer.diagnostics.items() if k not in ("internal_cuts", "bridge_score")}
     diagnostics.update(midline_ids=inner.outer_ids.tolist(), alignment_error=alignment,
                        max_connector_shear=peak, max_alignment_angle=float(np.degrees(np.arctan(peak))),
                        sublayer_max_transition_counts=[inner.diagnostics["max_actual_transition_count"],

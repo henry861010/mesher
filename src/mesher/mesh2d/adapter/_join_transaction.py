@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 
+from ._full_geometry import retryable_corner_front_error
 from ._quality import exceeds_join_aspect, quad_shape, quality_summary
 from .layer._types import QuadLayerError
 
@@ -61,16 +62,20 @@ def build_joined_layer(local, size, previous, layer, final, *, next_size, valida
     lengths = [len(local.events), len(local.regions), len(local.active)]
     local.rejected_continuations = {}
     local.baseline_regions = set()
+    local.skip_final_balance = False
     while True:
         local.aligned_regions = {}
         local.layer_trials = []
+        local.used_balanced_front = False
         try:
             chains, records = local.layer(size, previous, layer, final, next_size=next_size)
             check_continuations(local)
             outer_ids = validate_final(local) if final else None
             return chains, records, outer_ids
         except ValueError as error:
-            if not isinstance(error, QuadLayerError) and not local.aligned_regions:
+            retry_front = (final and local.used_balanced_front and not local.skip_final_balance
+                           and retryable_corner_front_error(error))
+            if not isinstance(error, QuadLayerError) and not (local.aligned_regions or retry_front):
                 raise
             affected = set(getattr(error, "context", {}).get("boundary_indices", ()))
             if local.aligned_regions:
@@ -78,6 +83,11 @@ def build_joined_layer(local, size, previous, layer, final, *, next_size, valida
                 # or propagating a fixed-boundary construction failure.
                 failed = {i for i, owners in local.aligned_regions.items() if affected & owners}
                 local.baseline_regions.update(failed or local.aligned_regions)
+            elif retry_front:
+                # Rebuild the remaining grid and fixed layouts from the saved
+                # layer state before discarding an otherwise feasible join.
+                local.skip_final_balance = True
+                local.baseline_regions.clear()
             else:
                 if error.code in {"numeric_range_exceeded", "element_limit_exceeded"}:
                     raise

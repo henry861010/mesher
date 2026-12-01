@@ -75,7 +75,7 @@ def build_package_mesh() -> Mesh2D:
     # The full adapter uses one ratio for all layers. The largest target sets the widest threshold.
     min_expand_ratio = FILLET_GAP_FRACTION * min_gap / max(ADAPTER_ELEMENT_SIZES)
 
-    pattern_lines = [edge for bounds in die_boxes for edge in _edges(_rectangle(*bounds))]
+    pattern_lines = v1._get_package_pattern_lines()
     # pattern_lines.extend(fillet_lines)
     lower, _, upper, _ = v1._get_cow_outline()
     cow_bounds = (*lower, *upper)

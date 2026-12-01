@@ -5,11 +5,13 @@ quality measurements are outside the timer. Each case has one warmup. The
 development, held-out and scaling groups use independent interface profiles.
 
     venv/bin/python benchmarks/mesh2d/benchmark_fixed_line_pairing.py --repo /tmp/baseline > /tmp/old.jsonl
-    venv/bin/python benchmarks/mesh2d/benchmark_fixed_line_pairing.py --compare-to /tmp/old.jsonl > /tmp/new.jsonl
+    venv/bin/python benchmarks/mesh2d/benchmark_fixed_line_pairing.py --compare-to /tmp/old.jsonl --report-only > /tmp/new.jsonl
 
 Use --transform mirror or --transform quarter-turn to repeat a suite with the
-same geometric cases in different orientations. A paired run checks the
-25% time and 15% Quad4 budgets for each full layer after emitting all rows.
+same geometric cases in different orientations. Use --case to run one profile
+per process for independent peak resident memory. A paired run checks the
+original 25% time and 15% Quad4 allowances. Use --report-only to measure an
+expanded search budget and still emit all comparisons.
 """
 from __future__ import annotations
 
@@ -145,6 +147,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, default=Path(__file__).resolve().parents[2])
     parser.add_argument("--compare-to", type=Path)
+    parser.add_argument("--case", choices=[name for _, name, *_ in cases()])
+    parser.add_argument("--report-only", action="store_true")
     parser.add_argument("--repeats", type=int, default=5)
     parser.add_argument("--transform", choices=("identity", "mirror", "quarter-turn"), default="identity")
     args = parser.parse_args()
@@ -159,6 +163,8 @@ def main():
         before = {row["case"]: row for row in map(json.loads, args.compare_to.read_text().splitlines())}
     overruns = []
     for group, name, inner_x, outer_x, gap in cases():
+        if args.case and args.case != name:
+            continue
         base, inner, outer = fixture(inner_x, outer_x, gap, args.transform)
         times = []
         for iteration in range(1 + args.repeats):
@@ -179,13 +185,19 @@ def main():
                    unit_trials=d["line_unit_trial_count"],
                    pair_states=sum(s.get("fixed_pair_states", 0) for s in d["section_details"]),
                    **quality(mesh, d))
+        # ru_maxrss is a process high-water mark, including imports and fixture.
+        if sys.platform in ("darwin", "linux"):
+            from resource import RUSAGE_SELF, getrusage
+            row["process_peak_rss_bytes"] = getrusage(RUSAGE_SELF).ru_maxrss * (1 if sys.platform == "darwin" else 1024)
+        if "line_bridges" in d:
+            row["line_bridges"] = d["line_bridges"]
         if args.compare_to:
             old = before[name]
             if old.get("transform", "identity") != args.transform:
                 parser.error("--compare-to requires the same transform")
             row.update(relative_time=row["median_seconds"] / old["median_seconds"],
                        relative_quads=row["layer_quads"] / old["layer_quads"])
-            if row["relative_time"] > 1.25 or row["relative_quads"] > 1.15:
+            if not args.report_only and (row["relative_time"] > 1.25 or row["relative_quads"] > 1.15):
                 overruns.append(name)
         print(json.dumps(row, allow_nan=False), flush=True)
     if overruns:

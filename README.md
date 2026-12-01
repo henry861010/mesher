@@ -503,10 +503,14 @@ normal `(-dy, dx)`.
 
 Both single-layer entry points accept keyword-only `expand_size: float | None = None`.
 The effective expansion size is `element_size` when `expand_size` is omitted or
-`None`, and `expand_size` otherwise. A finite parallel pattern with overlapping
-edge projection and nearest positive distance `d` sets the whole edge's expansion
-when `d <= effective_expansion_size * expand_ratio`; otherwise the expansion is
-`effective_expansion_size`. Coincident guides do not stop growth. `element_size`
+`None`, and `expand_size` otherwise. Each side searches for the nearest visible
+parallel pattern up to and including `effective_expansion_size * expand_ratio`.
+At a convex corner the two sides also search the rectangle formed by their
+respective reaches. A visible horizontal and vertical guide meeting there can
+snap both sides to their shared tip, even beyond the nominal expansion. A
+single finite guide must reach the resulting side to drive its expansion.
+Coincident guides do not stop growth. Without a guide ahead, the side
+advances one effective expansion size. `element_size`
 continues to control mesh target sizes independently of layer thickness.
 An explicit `expand_size` must be finite, positive, and meet the same geometric
 resolution requirements as `element_size`.
@@ -846,13 +850,13 @@ new mouth contacts become mandatory shared nodes. Such chords divide the repair
 into conforming Quad4 faces before expansion. The same restrictions on internal
 endpoints, T/X junctions, and closed loops apply to the repair phase.
 
-Among compatible section candidates, the seam solver minimizes the largest
-angle between an internal LINE cut and the outer-edge normal. Ties are decided
-by the sum of sections' mean squared tangent-to-normal displacement ratios,
-then by their mean squared relative outer-spacing errors, and finally by the
-worst cell quality score. The cell quality score is the larger of the edge
-aspect ratio and the inverse corner scaled Jacobian. Large transitions can
-require thin cells within an individual unit.
+Fixed and resampled LINEs share a seam solver. It ranks closed, affordable rings
+by the largest angle of an actual interior cross-layer edge from the front
+normal, including edges within transition templates. Dense LINEs measure each
+half against its own pair of rows. Ties favor lower summed section mean squared
+shear, larger minimum scaled Jacobian, then fewer cells. A section without a
+measurable bridge uses its largest cell corner deviation during planning.
+Straightening a bridge can introduce a sharper cell corner elsewhere.
 
 Input cells must be nondegenerate convex Quad4
 cells (either orientation), and all nodes must have Z=0. Corner
@@ -880,7 +884,8 @@ assembly. The actual chosen layer is checked before global node mapping and
 again before commit. A refusal caused by the limit reports
 `QuadLayerError(code="element_limit_exceeded")`, with the limit, a known lower
 bound or actual count, and the stage. Failures leave the mesh unchanged.
-Fixed LINE rematching retains the original partitions as budget fallbacks.
+The original partitions remain candidates. The first ring allocation allows 15%
+extra cells (at least four). The solver may expand it within the caller's limit.
 The requested target size still applies during budget checks.
 This is an output-count guard, not a time or memory guarantee: transient builder
 data and alternative candidates can exceed the final output size.
@@ -888,7 +893,10 @@ data and alternative candidates can exceed the final output size.
 A long LINE remains one geometric section. LINE diagnostics identify the
 `projection` planner. Each LINE section reports `max_alignment_angle` in degrees
 from the outer-edge normal and its actual outer spacing where the sizing policy
-applies. Unit records report `source_segments_per_outer`. The layer's
+applies. The layer and each LINE report `line_bridges` measured on the final
+mesh, with maximum and P95 angles, count above 45°, denominator, worst edge IDs
+and XY coordinates, and minimum scaled Jacobian. A missing angle is `None`.
+Unit records report `source_segments_per_outer`. The layer's
 `line_unit_trial_count` includes trials for rejected seam states.
 `diagnostics.elapsed_seconds` includes extension and validation.
 

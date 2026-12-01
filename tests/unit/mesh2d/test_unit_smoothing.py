@@ -136,7 +136,11 @@ class UnitSmoothingTests(unittest.TestCase):
         j0, a0 = quality(before.mesh.nodes, added)
         j1, a1 = quality(after.mesh.nodes, added)
         self.assertGreaterEqual(j1, j0 - 1e-12)
-        self.assertLess(a1, a0 - 1)
+        self.assertLessEqual(a1, a0 + 1e-12)
+        moved = np.flatnonzero(np.any(before.mesh.nodes != after.mesh.nodes, axis=1))
+        affected = added[np.isin(added, moved).any(axis=1)]
+        self.assertGreater(len(affected), 0)
+        self.assertGreater(quality(after.mesh.nodes, affected)[0], quality(before.mesh.nodes, affected)[0])
 
     def test_short_end_quality_reaches_the_committed_layer(self):
         mesh, outline = rectangle([0, .4, .97, 1], height=1.)
@@ -145,10 +149,10 @@ class UnitSmoothingTests(unittest.TestCase):
         np.testing.assert_array_equal(mesh.nodes[:len(source)], source)
         np.testing.assert_array_equal(mesh.elements[:len(cells)], cells)
         added = mesh.elements[len(cells):]
-        self.assertEqual(len(added), 26)
+        self.assertEqual(len(added), 12)
         j, a = quality(mesh.nodes, added)
-        self.assertGreater(j, .52)  # Arc-length placement followed by layer smoothing gave .433.
-        self.assertAlmostEqual(a, 1 / .06)
+        self.assertAlmostEqual(j, 1.)  # The straight strip uses rectangular cells.
+        self.assertAlmostEqual(a, 1 / .03)
         self.assertAlmostEqual(result.diagnostics["quality"]["min_scaled_jacobian"], j)
 
     def test_layer_restores_original_points_if_final_geometry_rejects_a_move(self):

@@ -20,6 +20,8 @@ from tests.unit.mesh2d.test_extend_quad_layer import _target_ids
 
 class LinePolicyIntegrationTests(unittest.TestCase):
     def test_optional_ratios_independently_bound_committed_line_spacing(self):
+        # Pin the ends of the tall LINE so free corner balancing cannot shorten the gap.
+        patterns = [[[-4, 0], [7, 0]], [[-4, 2], [7, 2]]]
         for api in (generate_layer_adaptive_mesh, generate_full_adaptive_mesh):
             for settings in ({}, {"min_size_ratio": None, "max_size_ratio": None},
                              {"min_size_ratio": .5}, {"max_size_ratio": 1.25},
@@ -27,10 +29,11 @@ class LinePolicyIntegrationTests(unittest.TestCase):
                 with self.subTest(api=api.__name__, settings=settings):
                     mesh, outline = rectangle([0, .1, .2, 1.6, 3.], height=2.)
                     if api is generate_layer_adaptive_mesh:
-                        result = api(mesh, outline, 1., max_transition_count=1, **settings)
+                        result = api(mesh, outline, 1., max_transition_count=1,
+                                     pattern_lines=patterns, **settings)
                         layer = result.diagnostics
                     else:
-                        result = api(mesh, [1., 1.], max_transition_count=1, **settings,
+                        result = api(mesh, [1., 1.], max_transition_count=1, pattern_lines=patterns, **settings,
                                      outer_outline=[[-4, -4], [7, -4], [7, 6], [-4, 6]])
                         layer = result.diagnostics["layers"][0][0]
                     minimum, maximum = settings.get("min_size_ratio"), settings.get("max_size_ratio")
@@ -170,9 +173,13 @@ class LinePolicyIntegrationTests(unittest.TestCase):
         self.assertEqual(result.diagnostics["added_elements"], count)
         self.assert_policy(mesh, result, 500.)
         mesh, outline = section_existing.SectionIntegrationTests._nonuniform_rectangle()
+        cheaper = generate_layer_adaptive_mesh(mesh, outline, 500., max_added_elements=count - 1, **settings)
+        self.assertLess(cheaper.diagnostics["added_elements"], count)
+        self.assert_policy(mesh, cheaper, 500.)
+        mesh, outline = section_existing.SectionIntegrationTests._nonuniform_rectangle()
         snapshot = full_existing.FullAdaptiveMeshTests._snapshot(mesh)
         with self.assertRaises(QuadLayerError) as caught:
-            generate_layer_adaptive_mesh(mesh, outline, 500., max_added_elements=count - 1, **settings)
+            generate_layer_adaptive_mesh(mesh, outline, 500., max_added_elements=1, **settings)
         self.assertEqual(caught.exception.code, "element_limit_exceeded")
         self.assert_unchanged(mesh, snapshot)
 

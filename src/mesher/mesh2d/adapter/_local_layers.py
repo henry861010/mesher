@@ -1,7 +1,7 @@
 """Schedule independent layers, gap repairs and clipped free fronts on the working mesh."""
 from __future__ import annotations
 
-from collections import ChainMap
+from collections import ChainMap, defaultdict
 from dataclasses import dataclass
 from itertools import chain
 
@@ -18,13 +18,15 @@ from ._remaining_grid import align_remaining_grid
 from ._free_faces import (Loop, Face, anchored_loop, attach, faces_from_outlines, free_faces, grid_faces, group_loops,
                           key, pairs, subtract_footprints)
 from ._full_contact import _patch_patterns, measure_runs
-from ._full_geometry import ComplementDomain, full_expand_size, section_outline_points, _interface_ids
+from ._full_geometry import (ComplementDomain, _interface_ids, full_expand_size,
+                             section_contact_indices, section_outline_points)
 from ._full_sources import _repair_reservations, _stage_sources
 from ._growth_space import GrowthSpace
 from ._join_band import BandProjection
 from ._join_boundary import JoinBoundary
 from ._join_continuation import cap_row_guides, is_joined_loop, project_face, validate_join_continuation
-from ._lookahead import contact_anchors, front_sides, sample_with_reservations, validate_reserved_samples
+from ._lookahead import (forecast_fronts, front_sides,
+                         sample_with_reservations, validate_reserved_samples)
 from ._merge_patch import build_join, runs
 from ._join_search import ContactSearch
 from ._oblique_visibility import physical_witnesses
@@ -124,6 +126,7 @@ class Ordinary:
     target: np.ndarray | None = None
     dense: dict | None = None
     limited: set | None = None
+    corners: dict | None = None
 
 
 @dataclass
@@ -176,6 +179,8 @@ class LocalLayers:
         self.oblique = set()
         self.point_nodes = {}
         self.point_owners = {}
+        self.skip_final_balance = False
+        self.used_balanced_front = False
 
     def faces(self):
         self.material_outlines = EditorMesh2D.outlines(self.mesh)
@@ -710,9 +715,14 @@ class LocalLayers:
                 measure_runs(patch.mesh, runs_, self.policy.absolute)
             reports.extend(r for _, _, r in runs_)
         self.charge([source], starts, self.mesh.element_count)
+        widths = growth.widths[0].get(index, [])
+        intervals = [span for side in widths for span in side["widths"]]
         for owner in members(source):
             record = self.records[owner]
-            record.update(line_policy_active=False, edge_widths=growth.widths[0].get(index, []))
+            record["line_policy_active"] = False
+            record.setdefault("edge_widths", []).extend(widths)
+            record.setdefault("edge_expansion", []).extend(span["actual_width"] for span in intervals)
+            record.setdefault("snapped_patterns", []).extend(span["snapped_pattern"] for span in intervals)
             if job.join_anchors:
                 record['join_reserved_points'] = list(map(list, job.join_anchors))
             if reports:
@@ -733,21 +743,24 @@ class LocalLayers:
 
     def ordinary(self, job, target_ids=None):
         opts = dict(self.options)
+        prepared = job.prepared
         if target_ids is not None:
             opts.update(outline_o=target_ids, fixed_outer_boundary=True,
                         _dense_seam_targets=job.dense, _dense_gap_limited=job.limited)
+            if job.corners:
+                prepared = dict(prepared, balanced_outer_targets=job.corners)
         start = self.mesh.element_count
         guides = cap_row_guides(job.source, self.layer_trials, self.expand_size)
         if guides and not is_joined_loop(job.source, self.oblique, self.policy.absolute):
             try:
-                result = self.build_layer(self.mesh, job.source.ids, dict(job.prepared, join_row_guides=guides),
+                result = self.build_layer(self.mesh, job.source.ids, dict(prepared, join_row_guides=guides),
                                           self.size, **opts)
             except QuadLayerError as error:
                 if error.code in {"element_limit_exceeded", "numeric_range_exceeded"}:
                     raise
-                result = self.build_layer(self.mesh, job.source.ids, job.prepared, self.size, **opts)
+                result = self.build_layer(self.mesh, job.source.ids, prepared, self.size, **opts)
         else:
-            result = self.build_layer(self.mesh, job.source.ids, job.prepared, self.size, **opts)
+            result = self.build_layer(self.mesh, job.source.ids, prepared, self.size, **opts)
         group = members(job.source)
         name_edges(self.mesh, result.outline, [job.source], self.labels)
         if len(group) > 1:
@@ -776,13 +789,13 @@ class LocalLayers:
 
     def plan_target(self, job):
         plan = _world_section_plan(*_prepare_plan(self.mesh, job.source.ids, self.size, self.patterns.lines,
-                                                  self.ratio, self.policy, _prepared_source=job.prepared, **self.plan_options()))
+                                                  self.ratio, self.policy, _prepared_source=job.prepared,
+                                                  _preview_outer_contacts=not self.skip_final_balance,
+                                                  _skip_outer_balance=self.skip_final_balance, **self.plan_options()))
         job.target = section_outline_points(plan)
-        job.dense = {}
-        for r in plan.diagnostics['dense_seams']:
-            point = plan.seams[r['seam_id']].points[-1]
-            job.dense[r['source_edge'], r['source_index']] = int(
-                np.argmin(np.linalg.norm(job.target-point, axis=1)))
+        job.dense, job.corners = section_contact_indices(plan, job.target)
+        if job.corners:
+            self.used_balanced_front = True
         job.limited = {(r['source_edge'], r['source_index']) for r in plan.diagnostics['dense_mappings']
                        if r['gap_limited']}
 
@@ -818,6 +831,7 @@ class LocalLayers:
             else:
                 if not geometry_only:
                     job.dense = {k: points[idx].copy() for k, idx in job.dense.items()}
+                    job.corners = {k: points[idx].copy() for k, idx in job.corners.items()}
                 loop = Loop(points, [], [])
                 targets.append(loop)
                 ordinary[id(loop)] = job
@@ -842,10 +856,19 @@ class LocalLayers:
 
     def reserve_fronts(self, face, jobs, clipped, next_size):
         groups = {self.group_ids[i] for j in [*jobs, *clipped] for i in members(j.source)}
-        if len(groups) < 2:
+        for job in jobs:
+            job.prepared.pop("line_coarsen_depths", None)
+        if len(groups) < 2 and (not jobs or not len(self.patterns) or clipped):
             return
         anchors = {}
-        for region, matched in self.plan_remainder(face, jobs, clipped, geometry_only=True):
+        depths = defaultdict(list)
+        try:
+            regions = self.plan_remainder(face, jobs, clipped, geometry_only=True)
+        except ValueError:
+            if len(groups) < 2:
+                return
+            raise
+        for region, matched in regions:
             sides = []
             for loop, job in zip(region.loops, matched):
                 if job is None:
@@ -854,14 +877,21 @@ class LocalLayers:
                     owners = [self.group_ids[members(job.source)[0]]] * len(loop.xy)
                 sides.extend(front_sides(loop.xy, owners))
             domain = ComplementDomain(None, region.outer.xy, (), [h.xy for h in region.holes])
-            predictions = contact_anchors(domain, sides, next_size, self.patterns, self.ratio, self.floor,
-                                          self.policy)
+            predictions, spans = forecast_fronts(
+                domain, sides, next_size, self.patterns, self.ratio, self.floor, self.policy,
+                reserve=len(groups) >= 2, coarsen=any(job is not None for job in matched))
+            for owner, runs in spans.items():
+                depths[owner].extend(runs)
             for owner, points in predictions.items():
                 anchors.setdefault(owner, set()).update(points)
         for job in [*jobs, *clipped]:
-            points = sorted(anchors.get(self.group_ids[members(job.source)[0]], ()))
+            owner = self.group_ids[members(job.source)[0]]
+            points = sorted(anchors.get(owner, ()))
             if isinstance(job, Ordinary):
-                job.prepared["join_anchors"] = points
+                if len(groups) >= 2:
+                    job.prepared["join_anchors"] = points
+                if owner in depths:
+                    job.prepared["line_coarsen_depths"] = depths[owner]
             else:
                 job.join_anchors = tuple(points)
 

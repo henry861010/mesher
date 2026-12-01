@@ -609,7 +609,9 @@ def _fill_partition(faces, loops, xy, fixed_edges, size, min_expand_ratio, size_
     def sampled(loop):
         result = []
         for a, b in _edges(loop):
-            chain = chains[_edge(a, b)]
+            chain = chains.get(_edge(a, b))
+            if chain is None:
+                _fail("a constrained partition omitted a boundary edge", "invalid_section_boundary")
             result.extend((chain if a < b else chain[::-1])[:-1])
         return result
     quads, unit_cache = [], {}

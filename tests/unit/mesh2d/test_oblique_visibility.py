@@ -15,7 +15,7 @@ from tests.unit.mesh2d.test_full_adaptive_mesh import _rectangle
 
 
 class SlopingReachTests(unittest.TestCase):
-    def contacts(self, bottom, *, left=.3, right=.6, guide=None, transpose=False):
+    def contacts(self, bottom, *, left=.3, right=.6, guide=None, lines=(), transpose=False):
         def loop(xy, owner, start):
             xy = np.asarray(xy, dtype=float)
             if transpose:
@@ -30,12 +30,18 @@ class SlopingReachTests(unittest.TestCase):
         domain, actual = face_domain(face, [0, 1])
         _, projected = face_domain(proxy, [0, 1])
         space = GrowthSpace.from_loops(domain, policy)
-        guides = [] if guide is None else [np.array([[-.5, guide], [2., guide]])]
+        guides = list(map(np.asarray, lines)) if guide is None else [np.array([[-.5, guide], [2., guide]])]
         patterns = PatternIndex.of([line[:, ::-1] for line in guides] if transpose else guides)
         search = ContactSearch({'recomputed_fronts': 0})
         hits = search.witnesses(projected, space, 2., patterns, 1.5, 0., policy)
         self.assertIn((0, 1), hits, 'the projection must overestimate reach in this fixture')
         return physical_witnesses(hits, actual, projected, face, 2., patterns, 1.5, 0., policy, space)
+
+    def test_real_corner_rechecks_both_supports_for_a_shared_guide_tip(self):
+        guides = [[[-1.25, 3.25], [-1.25, 7.]], [[-1.25, 3.25], [-5., 3.25]]]
+        reached, tips = self.contacts(4.25, left=-2.75, right=-2.25, lines=guides)
+        self.assertIn((0, 1), reached)
+        np.testing.assert_allclose(tips[0, 1], [-1.25, 3.25])
 
     def test_true_support_distinguishes_a_gap_a_tangent_and_positive_overlap(self):
         # The lower target is y=3+x/4. The other miter reaches at most
