@@ -89,9 +89,8 @@ def build_unit_patch(sides: tuple[np.ndarray, ...], tol: float, *,
             raise ValueError("unit coordinate chains must join cyclically")
     boundary = np.vstack([chain[:-1] for chain in chains])
     offsets = np.cumsum([0, *(len(chain) - 1 for chain in chains)])
-    ids = tuple(np.r_[np.arange(offsets[i], offsets[i + 1]),
-                      offsets[(i + 1) % 4]].astype(np.int64)
-                for i in range(4))
+    ids = tuple(np.arange(start, end + 1, dtype=np.int64) for start, end in zip(offsets, offsets[1:]))
+    ids[-1][-1] = 0
     origin = boundary[0, :2].copy()
     scale = float(np.ptp(boundary[:, :2], axis=0).max())
     if scale <= tol:
@@ -104,7 +103,16 @@ def build_unit_patch(sides: tuple[np.ndarray, ...], tol: float, *,
     def to_world(xy):
         return origin + scale * xy
 
-    check_move = _represented_ring_check(boundary, policy, to_world, lambda xy: (xy - origin) / scale)
+    check_represented = _represented_ring_check(boundary, policy, to_world, lambda xy: (xy - origin) / scale)
+
+    # Only templates whose construction was independent of world-coordinate
+    # rounding may be shared between LINEs. Restore and validate on every hit.
+    shared = _cache.get("shared_templates") if _cache is not None and validate_unit is None else None
+
+    def check_move(*args):
+        nonlocal shared
+        shared = None
+        return check_represented(*args)
 
     def restore_nodes(raw_nodes):
         nodes = np.column_stack((to_world(raw_nodes[:, :2]), np.zeros(len(raw_nodes))))
@@ -126,14 +134,18 @@ def build_unit_patch(sides: tuple[np.ndarray, ...], tol: float, *,
 
     cache_key = (tuple(map(len, ids)), normalized.tobytes(), effective_tol)
     cached = None if _cache is None else _cache.get(cache_key)
-    if cached is not None:
+    template = cached
+    if template is None and shared is not None:
+        template = shared.get(cache_key)
+    if template is not None:
         try:
-            return restored(*cached)
+            result = restored(*template)
         except ValueError:
-            # Restoring a different frame can expose an unrepresentable edge.
-            # Retry the ordinary builders without modifying the stored arrays.
+            # This frame needs a different representable construction.
             pass
-    mesh = Mesh2D(normalized, np.empty((0, 4), dtype=np.int64))
+        else:
+            _cache[cache_key] = template
+            return result
     diagnostics: dict = {}
     long_sides = [i for i, side in enumerate(ids) if len(side) > 2]
     if len(long_sides) <= 1:
@@ -143,20 +155,25 @@ def build_unit_patch(sides: tuple[np.ndarray, ...], tol: float, *,
     else:
         templates = ()
     for builder in templates:
-        attempt = Mesh2D(mesh.nodes, np.empty((0, 4), dtype=np.int64))
+        mesh = Mesh2D(normalized, np.empty((0, 4), dtype=np.int64))
         try:
-            builder(attempt, *ids, tolerance=effective_tol, _check_move=check_move)
+            builder(mesh, *ids, tolerance=effective_tol, _check_move=check_move)
             # 11xy already performs the complete patch checks. The smaller
             # 111x public builder checks convexity only, so complete that here.
             if builder is build_unit_1_1_1_x:
-                _validate_patch(attempt.nodes, attempt.elements, ids)
+                _validate_patch(mesh.nodes, mesh.elements, ids)
             details = ("template", ())
-            result = restored(attempt.nodes, attempt.elements, details)
         except ValueError:
             continue
-        mesh = attempt
+        try:
+            result = restored(mesh.nodes, mesh.elements, details)
+        except ValueError:
+            # Reaching a later builder now depends on this frame.
+            shared = None
+            continue
         break
     else:
+        mesh = Mesh2D(normalized, np.empty((0, 4), dtype=np.int64))
         midpoints = []
         check = (None if validate_unit is None else
                  lambda points, cells: validate_unit(restore_nodes(points), cells))
@@ -167,8 +184,16 @@ def build_unit_patch(sides: tuple[np.ndarray, ...], tol: float, *,
     if _cache is not None:
         # Store normalized output only after its restored representation passes
         # validation. Byte-exact shape AND effective tolerance govern reuse.
+        if cached is not None and "paired_children" in _cache:
+            # A different translated frame needed a replacement template.
+            # Re-evaluate its restored children against the new geometry.
+            _cache["paired_children"].clear()
         _cache[cache_key] = (mesh.nodes.copy(), np.asarray(mesh.elements, dtype=np.int64).copy(),
                              details)
+        if shared is not None and len(mesh.nodes) <= 128:
+            if len(shared) >= 2048:
+                shared.popitem(last=False)
+            shared[cache_key] = _cache[cache_key]
     return result
 
 

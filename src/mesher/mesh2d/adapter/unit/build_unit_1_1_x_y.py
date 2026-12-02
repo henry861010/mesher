@@ -9,6 +9,7 @@ import numpy as np
 from ...model import Mesh2D
 from .build_unit_1_1_1_x import (
     _cross,
+    _edge_box_pairs,
     _polygon_area_twice,
     _segments_intersect,
     _stage_unit_1_1_1_x,
@@ -185,7 +186,9 @@ def _validate_patch(
     _validate_quads(nodes, quads)
     boundary = np.concatenate([edge[:-1] for edge in original_edges])
     boundary_area = abs(_polygon_area_twice(nodes[boundary]))
-    quad_area = sum(_polygon_area_twice(nodes[quad]) for quad in quads)
+    xy = nodes[quads, :2]
+    local = xy - xy[:, :1]
+    quad_area = sum(map(float, _cross(local, np.roll(local, -1, axis=1)).sum(axis=1)))
     scale = float(np.max(np.ptp(nodes[boundary, :2], axis=0)))
     tolerance = max(
         1e-10 * boundary_area,
@@ -212,32 +215,33 @@ def _validate_patch(
     unique_edges = [tuple(edge) for edge in incidence]
     length_tolerance = 64.0 * np.finfo(float).eps * scale
     area_tolerance = length_tolerance * scale
-    endpoints = nodes[np.asarray(unique_edges, dtype=np.int64), :2]
+    edge_ids = np.asarray(unique_edges, dtype=np.int64)
+    endpoints = nodes[edge_ids, :2]
     lower, upper = endpoints.min(axis=1), endpoints.max(axis=1)
-    for first, (a, b) in enumerate(unique_edges):
-        candidates = np.flatnonzero(np.all(
-            np.maximum(lower[first], lower[first + 1:])
-            <= np.minimum(upper[first], upper[first + 1:]) + length_tolerance,
-            axis=1,
-        )) + first + 1
-        for second in candidates:
-            c, d = unique_edges[second]
-            shared = {a, b} & {c, d}
-            if shared:
-                common = shared.pop()
-                other_first = b if a == common else a
-                other_second = d if c == common else c
-                first_vector = nodes[other_first, :2] - nodes[common, :2]
-                second_vector = nodes[other_second, :2] - nodes[common, :2]
-                if abs(_cross(first_vector, second_vector)) <= area_tolerance and (
-                    first_vector @ second_vector > length_tolerance**2
-                ):
-                    raise ValueError("quadrilateral edges overlap")
-                continue
-            if _segments_intersect(
-                nodes[a, :2], nodes[b, :2], nodes[c, :2], nodes[d, :2],
-                length_tolerance, area_tolerance,
-            ):
+    for first, second in _edge_box_pairs(lower, upper, length_tolerance):
+        ab, cd = edge_ids[first], edge_ids[second]
+        shared_start = (ab[:, 0] == cd[:, 0]) | (ab[:, 0] == cd[:, 1])
+        shared_end = (ab[:, 1] == cd[:, 0]) | (ab[:, 1] == cd[:, 1])
+        shared = shared_start | shared_end
+        # Two incident segments can overlap only if their rays are collinear.
+        # Form both vectors from the common endpoint, just as in the scalar test.
+        rows = np.flatnonzero(shared)
+        common = np.where(shared_start[rows], ab[rows, 0], ab[rows, 1])
+        other_first = np.where(shared_start[rows], ab[rows, 1], ab[rows, 0])
+        other_second = np.where(cd[rows, 0] == common, cd[rows, 1], cd[rows, 0])
+        u = nodes[other_first, :2] - nodes[common, :2]
+        v = nodes[other_second, :2] - nodes[common, :2]
+        collinear = np.flatnonzero(abs(_cross(u, v)) <= area_tolerance)
+        # Keep traversal order when potentially crossing and overlapping edges coexist.
+        overlap = np.zeros(len(first), dtype=bool)
+        for k in collinear:
+            overlap[rows[k]] = u[k] @ v[k] > length_tolerance**2
+        for k in np.flatnonzero(overlap | ~shared):
+            if overlap[k]:
+                raise ValueError("quadrilateral edges overlap")
+            a, b = endpoints[first[k]]
+            c, d = endpoints[second[k]]
+            if _segments_intersect(a, b, c, d, length_tolerance, area_tolerance):
                 raise ValueError("quadrilateral edges cross")
 
 

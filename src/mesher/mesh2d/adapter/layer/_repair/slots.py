@@ -17,6 +17,7 @@ from ....model import Mesh2D
 from .._geometry import BoxIndex, area, area_epsilon, cross, on_segment, point_location, segment_contacts
 from .._limits import ElementLimitExceeded, check_element_limit
 from .._old_mesh import edge_membership, old_edge_keys
+from .._packed_boxes import PackedBoxes
 from .._planning.front import _outline_o_directions
 from .._planning.mapping import valid_interface
 from .._types import QuadLayerError
@@ -340,8 +341,7 @@ def _occupied_geometry(mesh, data):
     keys = old_edge_keys(mesh.elements, data)
     edges = mesh.nodes[keys, :2]
     cells = mesh.nodes[mesh.elements, :2]
-    return (keys, edges, BoxIndex(edges.min(axis=1), edges.max(axis=1), tol),
-            BoxIndex(cells.min(axis=1), cells.max(axis=1), tol))
+    return keys, edges, PackedBoxes.from_vertices(edges, tol), PackedBoxes.from_vertices(cells, tol)
 
 
 def _polygons_meet(first, second, tol):
@@ -544,7 +544,7 @@ def _regroup(mesh, data, nodes, quads, selected, mouths):
             tuple(tuple(sorted(group[2])) for group in groups), consumed)
 
 
-def _validate_repair(mesh, nodes, quads, outline, data, selected, mouths, consumed):
+def _validate_repair(mesh, nodes, quads, outline, data, selected, mouths, consumed, occupied):
     """Certify the complete staged repair against the ORIGINAL mesh."""
     from .._validation import _ccw_cells, _check_edge_geometry, _check_overlaps, _check_patterns
 
@@ -574,7 +574,7 @@ def _validate_repair(mesh, nodes, quads, outline, data, selected, mouths, consum
         if not valid:
             _fail("slot repair has inconsistent edge ownership", code="unmeshable_slot_repair", edge=key)
     new_keys = np.asarray(sorted(incidence), dtype=np.int64).reshape(-1, 2)
-    old_keys = old_edge_keys(mesh.elements, data)
+    old_keys, old_edges, old_edge_index, old_cell_index = occupied
     shared_keys = {tuple(map(int, key)) for key in new_keys[edge_membership(new_keys, old_keys)]}
     if shared_keys.difference(consumed):
         _fail("slot repair meets old mesh away from its source walls", code="unmeshable_slot_repair")
@@ -584,13 +584,11 @@ def _validate_repair(mesh, nodes, quads, outline, data, selected, mouths, consum
     used_new = np.unique(quads[quads >= len(mesh.nodes)])
     if not np.array_equal(used_new, np.arange(len(mesh.nodes), len(nodes))):
         _fail("slot repair contains unused new nodes", code="unmeshable_slot_repair")
-    new_edges, old_edges = nodes[new_keys, :2], mesh.nodes[old_keys, :2]
-    new_edge_index = BoxIndex(new_edges.min(axis=1), new_edges.max(axis=1), tol)
-    old_edge_index = BoxIndex(old_edges.min(axis=1), old_edges.max(axis=1), tol)
+    new_edges = nodes[new_keys, :2]
+    new_edge_index = PackedBoxes.from_vertices(new_edges, tol)
     _check_edge_geometry(new_keys, new_edges, old_keys, old_edges, new_edge_index, old_edge_index, tol)
     old_cells = _ccw_cells(mesh.nodes[mesh.elements, :2])
-    new_cell_index = BoxIndex(cells.min(axis=1), cells.max(axis=1), tol)
-    old_cell_index = BoxIndex(old_cells.min(axis=1), old_cells.max(axis=1), tol)
+    new_cell_index = PackedBoxes.from_vertices(cells, tol)
     _check_overlaps(cells, old_cells, new_cell_index, old_cell_index, data["numeric_tol"])
     _check_patterns(data["pattern_records"], cells, old_cells, new_cell_index, old_cell_index,
                     new_edges, old_edges, new_edge_index, old_edge_index, tol,
@@ -731,7 +729,7 @@ def repair_slots(mesh, data, *, max_added_elements=None, repair_max_element_size
     quads = np.vstack(added)
     try:
         outline, directions, provenance, consumed = _regroup(mesh, data, nodes, quads, selected, mouths)
-        _validate_repair(mesh, nodes, quads, outline, data, selected, mouths, consumed)
+        _validate_repair(mesh, nodes, quads, outline, data, selected, mouths, consumed, occupied)
     except QuadLayerError as error:
         kinds = {kind for kind, entries in details.items() if entries}
         kind = next(iter(kinds)).split("_")[0] if len(kinds) == 1 else "combined"

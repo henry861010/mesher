@@ -62,6 +62,23 @@ def _segments_intersect(
     )
 
 
+def _edge_box_pairs(lower, upper, tolerance):
+    """Yield overlapping edge boxes in traversal order with bounded scratch space."""
+    count = len(lower)
+    if count < 2:
+        return
+    block = max(1, 65_536 // count)
+    for start in range(0, count - 1, block):
+        stop = min(start + block, count - 1)
+        # Pairs in earlier columns have already been checked.
+        overlap = np.maximum(lower[start:stop, None, 0], lower[None, start + 1:, 0]) <= (
+            np.minimum(upper[start:stop, None, 0], upper[None, start + 1:, 0]) + tolerance)
+        overlap &= np.maximum(lower[start:stop, None, 1], lower[None, start + 1:, 1]) <= (
+            np.minimum(upper[start:stop, None, 1], upper[None, start + 1:, 1]) + tolerance)
+        first, second = np.nonzero(np.triu(overlap))
+        yield first + start, second + start + 1
+
+
 def _boundary_indices(mesh, edges):
     if isinstance(mesh, Mesh2D):
         _validate_zero_z(mesh.nodes)
@@ -115,21 +132,10 @@ def _validate_cyclic_boundary(
 
     ends = np.roll(xy, -1, axis=0)
     lower, upper = np.minimum(xy, ends), np.maximum(xy, ends)
-    for first in range(len(boundary)):
-        a, b = xy[first], xy[(first + 1) % len(boundary)]
-        # This is exactly the early bounding-box test in _segments_intersect,
-        # evaluated for all remaining edges at once. Candidate pairs keep the
-        # original order and receive the same tolerant intersection predicate.
-        candidates = np.flatnonzero(np.all(
-            np.maximum(lower[first], lower[first + 1:])
-            <= np.minimum(upper[first], upper[first + 1:]) + length_tolerance,
-            axis=1,
-        )) + first + 1
-        for second in candidates:
-            if second == first + 1 or (first == 0 and second == len(boundary) - 1):
-                continue
-            c, d = xy[second], xy[(second + 1) % len(boundary)]
-            if _segments_intersect(a, b, c, d, length_tolerance, area_tolerance):
+    for first, second in _edge_box_pairs(lower, upper, length_tolerance):
+        apart = (second != first + 1) & ((first != 0) | (second != len(boundary) - 1))
+        for i, j in zip(first[apart], second[apart]):
+            if _segments_intersect(xy[i], ends[i], xy[j], ends[j], length_tolerance, area_tolerance):
                 raise ValueError("boundary must not self-intersect")
 
     return boundary

@@ -212,9 +212,13 @@ def _paired_unit(sides, i, j, tol, cache, stats):
     parts = ((source[:i + 1], link, outer[:j + 1][::-1], back),
              (source[i:], right, outer[j:][::-1], link[::-1]))
     children = []
+    templates = cache.setdefault("paired_children", {})
     for part in parts:
-        stats["unit_trial_count"] = stats.get("unit_trial_count", 0) + 1
-        children.append(build_unit_patch(part, tol, _cache=cache))
+        key = (tol, *(side.tobytes() for side in part))
+        if key not in templates:
+            stats["unit_trial_count"] = stats.get("unit_trial_count", 0) + 1
+            templates[key] = build_unit_patch(part, tol, _cache=cache)
+        children.append(templates[key])
     first, second = children
     shared_a, shared_b = first.sides[1], second.sides[3][::-1]
     if not np.array_equal(first.nodes[shared_a], second.nodes[shared_b]):
@@ -271,7 +275,8 @@ def strip_unit_builder(source, outer, left, right, assignment_x, outer_xy, tol, 
     """Return the same exact-endpoint unit constructor used by search and final assembly."""
     # Several seam states can have precisely the same interior unit in the
     # same world frame. Such units share the already validated restored patch.
-    world_units = cache.setdefault("world_units", {}) if cache is not None else {}
+    cache = {} if cache is None else cache
+    world_units = cache.setdefault("world_units", {})
 
     def construct(start, end, predefined=None):
         i, j = start
@@ -285,14 +290,12 @@ def strip_unit_builder(source, outer, left, right, assignment_x, outer_xy, tol, 
         if predefined is not None:
             return predefined
         sides = (source[i:ni + 1], exit_, outer[j:nj + 1][::-1], entry[::-1])
-        key = (tol, cap, *(side.tobytes() for side in sides))
-        if key in world_units:
-            return world_units[key]
         if ns == no == 1 and len(entry) == len(exit_) == 2:
-            unit = _direct_quads(source, outer, np.asarray([start, end]), np.array([0]), tol)[0]
-            stats["direct_quad_count"] = stats.get("direct_quad_count", 0) + 1
-            world_units[key] = unit
-            return unit
+            key = ("direct", tol, *(side.tobytes() for side in sides))
+            if key not in world_units:
+                world_units[key] = _direct_quads(source, outer, np.asarray([start, end]), np.array([0]), tol)[0]
+                stats["direct_quad_count"] = stats.get("direct_quad_count", 0) + 1
+            return world_units[key]
         isolated = min(map(len, sides)) > 2
         capped_pair = cap is not None and no == 2 and ns > no
         if isolated or capped_pair or (cap == 1 and ns == 2 and no > ns):
@@ -305,12 +308,15 @@ def strip_unit_builder(source, outer, left, right, assignment_x, outer_xy, tol, 
             else:
                 u = 1
                 v = _nearest(outer_xy[j:nj + 1, 0], assignment_x[i + 1], 1, no - 1)
-            unit = _paired_unit(sides, u, v, tol, cache, stats)
-        else:
+            key = ("paired", u, v, tol, *(side.tobytes() for side in sides))
+            if key not in world_units:
+                world_units[key] = _paired_unit(sides, u, v, tol, cache, stats)
+            return world_units[key]
+        key = ("template", tol, *(side.tobytes() for side in sides))
+        if key not in world_units:
             stats["unit_trial_count"] = stats.get("unit_trial_count", 0) + 1
-            unit = build_unit_patch(sides, tol, _cache=cache)
-        world_units[key] = unit
-        return unit
+            world_units[key] = build_unit_patch(sides, tol, _cache=cache)
+        return world_units[key]
 
     return construct
 

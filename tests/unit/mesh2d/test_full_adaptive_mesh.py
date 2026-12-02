@@ -15,6 +15,7 @@ from mesher.mesh2d.adapter import (
     _local_layers,
     generate_full_adaptive_mesh,
 )
+from mesher.mesh2d.adapter.layer._construction import sections
 from mesher.mesh2d.editor import EditorMesh2D
 
 
@@ -216,6 +217,28 @@ class FullAdaptiveMeshTests(unittest.TestCase):
         result = self.run_full(_cell_mesh(_block()), [0.5], _rectangle(-2, -2, 4, 4))
         self.assertEqual(result.diagnostics["global_regions"][0]["diagnostics"]["strategy"], "adjusted")
         self.assertEqual(len(result.layer_outlines[0]), 1)
+
+    def test_repeated_line_plans_keep_mesh_and_per_boundary_diagnostics(self):
+        cells = _block() | _block(12, 0)
+        def build():
+            return generate_full_adaptive_mesh(_cell_mesh(cells), [.7, .8],
+                                               outer_outline=_rectangle(-2, -2, 10, 4))
+
+        with patch.object(sections, "plan_line", wraps=sections.plan_line) as planner:
+            with patch.object(_full, "LineOptionCache", return_value=None):
+                expected = build()
+            uncached_calls = planner.call_count
+            planner.reset_mock()
+            actual = build()
+            self.assertLess(planner.call_count, uncached_calls)
+        np.testing.assert_array_equal(actual.mesh.nodes, expected.mesh.nodes)
+        np.testing.assert_array_equal(actual.mesh.elements, expected.mesh.elements)
+        for layer, reference in zip(actual.diagnostics["layers"], expected.diagnostics["layers"]):
+            for boundary, original in zip(layer, reference):
+                self.assertEqual(boundary["section_details"], original["section_details"])
+                self.assertEqual(boundary["units"], original["units"])
+            counts = [unit["boundary_counts"] for boundary in layer for unit in boundary["units"]]
+            self.assertEqual(len({id(c) for c in counts}), len(counts))
 
     def test_staggered_hole_interfaces_share_all_edges_with_last_layer(self):
         mesh = _cell_mesh(_block() | _block(12, 0))

@@ -20,12 +20,13 @@ def _failure(message, **context):
 
 
 def _ccw_cells(points):
-    if not len(points):
-        return points.copy()
-    shifted = points - points[:, :1]
-    signs = np.sum(cross(shifted, np.roll(shifted, -1, axis=1)), axis=1)
+    first, second, third, fourth = np.moveaxis(points, 1, 0)
+    diagonal = third - first
+    clockwise = cross(second - first, diagonal) + cross(diagonal, fourth - first) < 0
+    if not np.any(clockwise):
+        return points
     result = points.copy()
-    result[signs < 0] = result[signs < 0, ::-1]
+    result[clockwise] = result[clockwise, ::-1]
     return result
 
 
@@ -82,7 +83,22 @@ def _check_overlaps(new_cells, old_cells, new_index, old_index, tol):
                 )
 
 
-def _edge_candidates(left, first, right, second, axis_continuations):
+def _axis_continuations(first, second):
+    """Two axis-aligned segments with disjoint interiors and a common endpoint."""
+    result = np.zeros(len(second), dtype=bool)
+    for axis in (0, 1):
+        normal = 1 - axis
+        on_axis = ((first[:, 0, normal] == first[:, 1, normal])
+                   & (second[:, 0, normal] == second[:, 1, normal])
+                   & (first[:, 0, normal] == second[:, 0, normal]))
+        a, b = first[:, 0, axis], first[:, 1, axis]
+        c, d = second[:, 0, axis], second[:, 1, axis]
+        touches = (np.maximum(a, b) == np.minimum(c, d)) | (np.maximum(c, d) == np.minimum(a, b))
+        result |= on_axis & touches & (a != b) & (c != d)
+    return result
+
+
+def _edge_candidates(left, first, right, second, axis_continuations, represented):
     """Discard identical edges and pairs whose only contact is their shared node."""
     shared = ((left[:, 0] == right[:, 0]) | (left[:, 0] == right[:, 1])
               | (left[:, 1] == right[:, 0]) | (left[:, 1] == right[:, 1]))
@@ -91,14 +107,13 @@ def _edge_candidates(left, first, right, second, axis_continuations):
     parallel = abs(cross(u, v)) <= 8 * np.finfo(float).eps * products
     check = np.any(left != right, axis=1) & (~shared | parallel)
     if axis_continuations:
-        for axis in (0, 1):
-            normal = 1 - axis
-            on_axis = ((u[:, normal] == 0) & (v[:, normal] == 0)
-                       & (first[:, 0, normal] == second[:, 0, normal]))
-            a, b = first[:, 0, axis], first[:, 1, axis]
-            c, d = second[:, 0, axis], second[:, 1, axis]
-            end_to_end = (np.maximum(a, b) == np.minimum(c, d)) | (np.maximum(c, d) == np.minimum(a, b))
-            check &= ~(shared & on_axis & end_to_end)
+        joined = shared & _axis_continuations(first, second)
+        if represented is not None and np.any(joined):
+            # Normalization can round an inclined edge onto an axis. Require
+            # the same exact end-to-end geometry in the represented mesh.
+            world = represented[0]
+            joined &= _axis_continuations(world[left, :2], world[right, :2])
+        check &= ~joined
     return shared, check
 
 
@@ -120,7 +135,7 @@ def _edge_conflicts(edge_ids, edge, other_ids, others, tol, represented=None, *,
                                     or np.any(np.linalg.norm(others[:, 1] - others[:, 0], axis=1) <= tol)):
             _failure("mesh contains a zero-length geometric edge")
         shared, check = _edge_candidates(edge_ids[None], edge[None], other_ids, others,
-                                         allow_axis_continuations and represented is None)
+                                         allow_axis_continuations, represented)
         if np.any(check):
             conflicts[check] = _segment_conflicts(edge_ids, edge, other_ids[check], others[check],
                                                   shared[check], tol, represented)
@@ -135,7 +150,7 @@ def _edges_disjoint(keys, edges, other_keys, other_edges, index, tol, padding, r
                 return False
     for rows, cols in _candidate_pairs(edges, padding, index, same):
         shared, check = _edge_candidates(keys[rows], edges[rows], other_keys[cols], other_edges[cols],
-                                         allow_axis_continuations and represented is None)
+                                         allow_axis_continuations, represented)
         rows, cols, shared = rows[check], cols[check], shared[check]
         for row, start, count in zip(*np.unique(rows, return_index=True, return_counts=True)):
             ids = cols[start:start + count]
@@ -195,16 +210,25 @@ def _check_patterns(patterns, new_cells, old_cells, new_cell_index, old_cell_ind
         bounds = [new_cells.min(axis=(0, 1)), new_cells.max(axis=(0, 1))]
         if not old_checked and len(old_cells):
             bounds.extend((old_cells.min(axis=(0, 1)), old_cells.max(axis=(0, 1))))
-        candidates = ((p.ids[0], p) for p in patterns.nearby(bounds, extra=tol))
+        candidates = [(p.ids[0], p) for p in patterns.nearby(bounds, extra=tol)]
     else:
-        candidates = enumerate(patterns)
-    for i, pattern in candidates:
-        lower, upper = pattern.bounds(tol)
-        cells = new_cells[new_cell_index.query(lower, upper)]
-        edges = new_edges[new_edge_index.query(lower, upper)]
+        candidates = list(enumerate(patterns))
+    if not candidates:
+        return
+    lower, upper = np.asarray([p.bounds(tol) for _, p in candidates]).transpose(1, 0, 2)
+
+    def hits(index):
+        if isinstance(index, PackedBoxes):
+            return index.query_many(lower, upper)
+        return (index.query(lo, hi) for lo, hi in zip(lower, upper))
+
+    old_cell_hits, old_edge_hits = hits(old_cell_index), hits(old_edge_index)
+    for (i, pattern), cells_at, edges_at in zip(candidates, hits(new_cell_index), hits(new_edge_index)):
+        cells = new_cells[cells_at]
+        edges = new_edges[edges_at]
         if len(old_cells):
-            cells = np.concatenate((cells, old_cells[old_cell_index.query(lower, upper)]))
-            edges = np.concatenate((edges, old_edges[old_edge_index.query(lower, upper)]))
+            cells = np.concatenate((cells, old_cells[next(old_cell_hits)]))
+            edges = np.concatenate((edges, old_edges[next(old_edge_hits)]))
         if not cells_covered(pattern, cells, edges, tol):
             _failure("a finite pattern cuts through a mesh element", pattern_index=i)
 
@@ -362,16 +386,16 @@ def validate_patch(mesh, nodes, quads, outline, data):
 
     new_edges = nodes[new_keys, :2]
     old_edges = data["xy"][old_keys]
-    new_edge_index = PackedBoxes(new_edges.min(axis=1), new_edges.max(axis=1), tol)
+    new_edge_index = PackedBoxes.from_vertices(new_edges, tol)
     old_edge_index = (FramedBoxes(snapshot.edges, frame) if shared_snapshot else
-                      PackedBoxes(old_edges.min(axis=1), old_edges.max(axis=1), tol))
+                      PackedBoxes.from_vertices(old_edges, tol))
     _check_edge_geometry(new_keys, new_edges, old_keys, old_edges,
-                         new_edge_index, old_edge_index, tol, represented)
+                         new_edge_index, old_edge_index, tol, represented, allow_axis_continuations=True)
 
-    new_cell_index = PackedBoxes(new_cells.min(axis=1), new_cells.max(axis=1), tol)
+    new_cell_index = PackedBoxes.from_vertices(new_cells, tol)
     old_cells = _ccw_cells(data["xy"][mesh.elements])
     old_cell_index = (FramedBoxes(snapshot.cells, frame) if shared_snapshot else
-                      PackedBoxes(old_cells.min(axis=1), old_cells.max(axis=1), tol))
+                      PackedBoxes.from_vertices(old_cells, tol))
     _check_overlaps(new_cells, old_cells, new_cell_index, old_cell_index, data["numeric_tol"])
     _check_patterns(data["pattern_records"], new_cells, old_cells, new_cell_index, old_cell_index,
                     new_edges, old_edges, new_edge_index, old_edge_index, tol,

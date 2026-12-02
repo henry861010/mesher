@@ -150,7 +150,8 @@ def _strip_candidates(source, outer, left, right, *, h, tol, cap, min_ratio, max
                                               (len(source) - 1, len(front) - 1)]
             options.extend(unit_paths(source, front, left, right, path, size_error, tol,
                                       build_cache, stats, max_added_elements, assemble=build_strip,
-                                      cap=None if fixed_outer_boundary else cap, cut_stations=cut_stations))
+                                      cap=None if fixed_outer_boundary else cap, cut_stations=cut_stations,
+                                      old_built=seed is not None))
         for patch in options:
             if fixed_outer_boundary:
                 patch.diagnostics["size_band_active"] = False

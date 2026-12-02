@@ -25,11 +25,11 @@ class _BoundedCoordinates:
         self.fixed = set()
 
     def key(self, point):
-        return tuple(floor(float(value) / self.tol) for value in point[:2])
+        return floor(float(point[0]) / self.tol), floor(float(point[1]) / self.tol)
 
     def match(self, point):
         point = np.asarray(point)[:2]
-        exact = self.exact.get(tuple(point))
+        exact = self.exact.get((point[0], point[1]))
         if exact is not None:
             return exact
         x, y = self.key(point)
@@ -53,9 +53,10 @@ class _BoundedCoordinates:
         return next(iter(owners))
 
     def register(self, point, owner, *, fixed=False):
-        point = np.asarray(point, dtype=float)[:2].copy()
-        key = tuple(point)
+        point = np.asarray(point, dtype=float)[:2]
+        key = (point[0], point[1])
         if key not in self.exact:
+            point = point.copy()
             self.exact[key] = owner
             self.buckets[self.key(point)].append((point, owner))
             self.groups[owner].append(point)

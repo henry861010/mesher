@@ -1,6 +1,7 @@
 """Distance, area and cache regressions from the November adapter audit."""
 
 import unittest
+from collections import OrderedDict
 from itertools import product
 from unittest.mock import patch
 
@@ -126,6 +127,18 @@ class SegmentContactTests(unittest.TestCase):
                                          points[None, 1:], .001, allow_axis_continuations=allow)
                 np.testing.assert_array_equal(result, [False])
                 relations.assert_called_once()
+
+    def test_axis_continuation_must_hold_in_the_represented_frame(self):
+        local = np.array([[-1., 0.], [0., 0.], [1., 0.]])
+        world = local + 1.
+        args = np.array([0, 1]), local[:2], np.array([[1, 2]]), local[None, 1:], .001
+        represented = (world, np.ones(2), 1., .001)
+        with patch.object(_validation, "segment_relations", wraps=_validation.segment_relations) as relations:
+            np.testing.assert_array_equal(_edge_conflicts(*args, represented, allow_axis_continuations=True), [False])
+            relations.assert_not_called()
+            world[2, 1] = np.nextafter(1., np.inf)
+            np.testing.assert_array_equal(_edge_conflicts(*args, represented, allow_axis_continuations=True), [False])
+            relations.assert_called_once()
 
     def test_continuations_preserve_first_conflict_and_short_edge_priority(self):
         tol = .125
@@ -290,13 +303,35 @@ class UnitCacheAuditTests(unittest.TestCase):
         np.testing.assert_array_equal(cached.nodes, direct.nodes)
         np.testing.assert_array_equal(cached.quads, direct.quads)
 
+    def test_independent_sections_share_only_frame_independent_templates(self):
+        shared = OrderedDict()
+        units.build_unit_patch(self.sides(), .01, _cache={"shared_templates": shared})
+        self.assertEqual(len(shared), 1)
+        translated = tuple(side + [4., 2.] for side in self.sides(.25))
+        with patch.object(units, "build_unit_1_1_1_x", wraps=units.build_unit_1_1_1_x) as builder:
+            reused = units.build_unit_patch(translated, .0025, _cache={"shared_templates": shared})
+            builder.assert_not_called()
+        direct = units.build_unit_patch(translated, .0025)
+        np.testing.assert_array_equal(reused.nodes, direct.nodes)
+        np.testing.assert_array_equal(reused.quads, direct.quads)
+
+        # Moving an interior node next to a short edge depends on how its
+        # coordinates round after translation. Keep that result section-local.
+        short = (np.array([[0., 0.], [.4, 0.], [.97, 0.], [1., 0.]]),
+                 np.array([[1., 0.], [1., .75]]), np.array([[1., .75], [0., .75]]),
+                 np.array([[0., .75], [0., 0.]]))
+        units.build_unit_patch(short, .001, _cache={"shared_templates": shared})
+        self.assertEqual(len(shared), 1)
+
     def test_invalid_cached_geometry_falls_back_without_modifying_entry(self):
         cache = {}
         expected = units.build_unit_patch(self.sides(), .01, _cache=cache)
         raw_nodes, quads, method = next(iter(cache.values()))
         raw_nodes[-1] = raw_nodes[-2]  # Exercise result validation on a cache hit.
         saved = raw_nodes.copy()
+        cache["paired_children"] = {"previously restored child": expected}
         actual = units.build_unit_patch(self.sides(), .01, _cache=cache)
+        self.assertFalse(cache["paired_children"])
         np.testing.assert_array_equal(raw_nodes, saved)
         np.testing.assert_array_equal(actual.nodes, expected.nodes)
         np.testing.assert_array_equal(actual.quads, expected.quads)

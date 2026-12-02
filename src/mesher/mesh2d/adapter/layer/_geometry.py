@@ -7,6 +7,7 @@ from fractions import Fraction
 
 import numpy as np
 from ....tolerance import within_distance
+from ._packed_boxes import PackedBoxes
 
 
 def cross(a, b):
@@ -297,6 +298,19 @@ def segment_contacts(a, b, c, d, tol):
     if np.linalg.norm(last[0] - first[0]) > tol:
         return [first[0], last[0]]
     return [(first[0] + last[0]) * .5]
+
+
+def first_loop_crossing(polygon, tol, *, query_pad=0.):
+    """Return the first pair of nonadjacent loop edges in contact."""
+    following = np.roll(polygon, -1, axis=0)
+    lower, upper = np.minimum(polygon, following), np.maximum(polygon, following)
+    boxes = PackedBoxes(lower, upper, tol)
+    for first, second in boxes.batches(lower - query_pad, upper + query_pad):
+        check = (second > first + 1) & ~((first == 0) & (second == len(polygon) - 1))
+        for i, j in zip(first[check], second[check]):
+            if segment_contacts(polygon[i], following[i], polygon[j], following[j], tol):
+                return int(i), int(j)
+    return None
 
 
 def point_location(point, polygon, tol):

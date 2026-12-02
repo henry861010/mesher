@@ -12,7 +12,8 @@ from dataclasses import dataclass, replace
 import numpy as np
 
 from .._fixed_boundary import check_fixed_parity
-from .._geometry import BoxIndex, area, area_epsilon, cross, on_segment, point_location, segment_contacts
+from .._geometry import (BoxIndex, area, area_epsilon, cross, first_loop_crossing, on_segment, point_location,
+                         segment_contacts, segment_relations)
 from .._pattern_index import record_work
 from .._patterns import covered_intervals, pattern_contacts
 from .._types import QuadLayerError, QuadSectionPlan, Seam, Section
@@ -341,15 +342,23 @@ def _validate_sections(sections, seams, data):
         if section.right_seam != sections[(index + 1) % len(sections)].left_seam:
             _fail("section interfaces do not form a closed cyclic ring", section=index)
     # All interfaces lie strictly in the open layer except at their endpoints.
-    boundary_segments = list(_loop_segments(data["source"])) + list(_loop_segments(data["front"]))
+    boundary_segments = np.asarray([*_loop_segments(data["source"]), *_loop_segments(data["front"])])
+    # Match the roundoff allowance of segment_contacts before testing only
+    # the boundary edges within reach of each interface.
+    pad = tol + 8 * np.finfo(float).eps * max(np.abs(boundary_segments).max(),
+                                             max(np.abs(seam.points).max() for seam in seams))
+    boundary_index = BoxIndex(boundary_segments.min(axis=1), boundary_segments.max(axis=1), pad)
     for seam in seams:
         a, b = seam.points[0], seam.points[-1]
         if _band_location((a + b) / 2., data, numerical=True) != 1:
             _fail("a section interface leaves the open layer", seam=seam.id)
-        for c, d in boundary_segments:
-            for point in segment_contacts(a, b, c, d, tol):
-                if not _same(point, a, tol) and not _same(point, b, tol):
-                    _fail("a section interface crosses a source or front boundary", seam=seam.id)
+        nearby = boundary_index.query(np.minimum(a, b), np.maximum(a, b))
+        contact, first, last = segment_relations(a, b, boundary_segments[nearby], tol)
+        first, last = first[contact], last[contact]
+        overlap = np.linalg.norm(last - first, axis=1) > tol
+        points = np.vstack((first[overlap], last[overlap], (first[~overlap] + last[~overlap]) * .5))
+        if np.any((np.linalg.norm(points - a, axis=1) > tol) & (np.linalg.norm(points - b, axis=1) > tol)):
+            _fail("a section interface crosses a source or front boundary", seam=seam.id)
     for index, first in enumerate(seams):
         for second in seams[index + 1:]:
             contacts = segment_contacts(first.points[0], first.points[-1], second.points[0], second.points[-1], tol)
@@ -368,14 +377,8 @@ def _validate_sections(sections, seams, data):
         # numerical error budget in this normalized frame.
         if signed <= area_epsilon(polygon, data["numeric_tol"]):
             _fail("a section has zero or reversed area", section=section.id)
-        lower, upper = np.minimum(polygon, np.roll(polygon, -1, axis=0)), np.maximum(polygon, np.roll(polygon, -1, axis=0))
-        index = BoxIndex(lower, upper, tol)
-        for first, (a, b) in enumerate(_loop_segments(polygon)):
-            for second in index.query(np.minimum(a, b), np.maximum(a, b)):
-                if second <= first or second == first + 1 or (first == 0 and second == len(polygon) - 1):
-                    continue
-                if segment_contacts(a, b, polygon[second], polygon[(second + 1) % len(polygon)], tol):
-                    _fail("a section boundary intersects itself", section=section.id)
+        if first_loop_crossing(polygon, tol) is not None:
+            _fail("a section boundary intersects itself", section=section.id)
         total += signed
     expected = area(data["source"]) - area(data["front"])
     perimeter = sum(float(np.linalg.norm(b - a)) for a, b in boundary_segments)

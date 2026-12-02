@@ -7,7 +7,7 @@ import numpy as np
 from .....tolerance import GeometryToleranceError, resolve_tolerance, within_distance
 
 from ....model import Mesh2D, _validate_zero_z
-from .._geometry import BoxIndex, area, cross, scaled_cell_edges, segment_contacts
+from .._geometry import BoxIndex, area, first_loop_crossing, scaled_cell_edges
 from .._old_mesh import old_pattern_geometry
 from .._pattern_index import PatternFrame, PatternIndex, record_work
 from .._patterns import (PATTERN_RANGE_LIMIT, AxisPattern, covered_intervals,
@@ -36,15 +36,9 @@ def _input_scalar(value, parameter):
 
 
 def _simple_loop(polygon, tol, name):
-    following = np.roll(polygon, -1, axis=0)
-    lower, upper = np.minimum(polygon, following), np.maximum(polygon, following)
-    index = BoxIndex(lower, upper, tol)
-    for i, (a, b) in enumerate(zip(polygon, following)):
-        for j in index.query(lower[i] - tol, upper[i] + tol):
-            if j <= i or j == i + 1 or (i == 0 and j == len(polygon) - 1):
-                continue
-            if segment_contacts(a, b, polygon[j], following[j], tol):
-                _fail(f"{name} intersects or touches itself", "topology_change", edges=(i, int(j)))
+    crossing = first_loop_crossing(polygon, tol, query_pad=tol)
+    if crossing is not None:
+        _fail(f"{name} intersects or touches itself", "topology_change", edges=crossing)
 
 
 def _normalize_patterns(pattern_lines, origin, scale, tol, source):
@@ -246,7 +240,8 @@ def _prepare(mesh, outline_i, element_size, pattern_lines, expand_ratio, toleran
         _fail("all mesh nodes must be finite")
     if len(mesh.elements) and (np.any(mesh.elements < 0) or np.any(mesh.elements >= len(mesh.nodes))):
         _fail("mesh contains out-of-range node IDs")
-    if len(mesh.elements) and np.any(np.diff(np.sort(mesh.elements, axis=1), axis=1) == 0):
+    a, b, c, d = mesh.elements.T
+    if np.any((a == b) | (a == c) | (a == d) | (b == c) | (b == d) | (c == d)):
         _fail("input elements must be Quad4 with four distinct node IDs", "quad_only_input")
     input_directions = _semantic_directions
     if _semantic_directions is None:
@@ -351,12 +346,14 @@ def _prepare(mesh, outline_i, element_size, pattern_lines, expand_ratio, toleran
     if len(mesh.elements):
         edges = scaled_cell_edges(mesh.nodes[mesh.elements, :2], scale)
         following = np.roll(edges, -1, axis=1)
-        turns = cross(edges, following)
-        threshold = numeric_tol * np.maximum(np.linalg.norm(edges, axis=2),
-                                             np.linalg.norm(following, axis=2))
+        forward = edges[..., 0] * following[..., 1]
+        backward = edges[..., 1] * following[..., 0]
+        turns = forward - backward
+        lengths = np.sqrt(edges[..., 0] ** 2 + edges[..., 1] ** 2)
+        threshold = numeric_tol * np.maximum(lengths, np.roll(lengths, -1, axis=1))
         # A large, nearly collinear remote cell can lose the sign of a turn
         # even when the minimum altitude based on the source span is small.
-        products = abs(edges[..., 0] * following[..., 1]) + abs(edges[..., 1] * following[..., 0])
+        products = abs(forward) + abs(backward)
         threshold = np.maximum(threshold, 8 * np.finfo(float).eps * products)
         invalid = ~(np.all(turns > threshold, axis=1) | np.all(turns < -threshold, axis=1))
         if invalid.any():

@@ -10,6 +10,16 @@ class PackedBoxes:
 
     _WIDTH = 16
 
+    @classmethod
+    def from_vertices(cls, coordinates, tol=0.):
+        """Bound edges or Quad4s across primitives, keeping the XY pairs together."""
+        first, second, *remaining = np.moveaxis(coordinates, 1, 0)
+        lower, upper = np.minimum(first, second), np.maximum(first, second)
+        for vertex in remaining:
+            np.minimum(lower, vertex, out=lower)
+            np.maximum(upper, vertex, out=upper)
+        return cls(lower, upper, tol)
+
     def __init__(self, lower, upper, tol=0.):
         self.lower = np.asarray(lower).reshape(-1, 2) - tol
         self.upper = np.asarray(upper).reshape(-1, 2) + tol
@@ -71,3 +81,18 @@ class PackedBoxes:
             return np.flatnonzero((self.upper[:, 0] >= lower[0]) & (self.lower[:, 0] <= upper[0])
                                   & (self.upper[:, 1] >= lower[1]) & (self.lower[:, 1] <= upper[1]))
         return self._pairs(np.asarray(lower)[None, :], np.asarray(upper)[None, :])[1]
+
+    def query_many(self, lower, upper):
+        """Yield ordered hits per query, including an empty array for misses."""
+        next_row = 0
+        empty = self._ids[:0]
+        for rows, ids in self.batches(lower, upper):
+            if not len(rows):
+                continue
+            last = int(rows[-1]) + 1
+            offsets = rows.searchsorted(np.arange(next_row, last + 1))
+            for start, stop in zip(offsets, offsets[1:]):
+                yield ids[start:stop]
+            next_row = last
+        for _ in range(next_row, len(lower)):
+            yield empty

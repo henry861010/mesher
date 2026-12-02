@@ -1,7 +1,8 @@
 """Shared seam states, concrete section candidates, and cyclic assembly."""
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, OrderedDict
+from copy import deepcopy
 from math import isclose, sqrt
 
 import numpy as np
@@ -23,6 +24,33 @@ from .._line_policy import DEFAULT_MAX_TRANSITION_COUNT
 
 
 _SCORE_EPS = 64 * np.finfo(float).eps
+
+
+class LineOptionCache:
+    """Reuse identical local LINE problems across boundaries of one full mesh."""
+
+    MAX_NODES = 131_072
+
+    def __init__(self):
+        self.entries = OrderedDict()
+        self.node_count = 0
+        self.unit_templates = OrderedDict()
+
+    def get(self, key):
+        if key in self.entries:
+            self.entries.move_to_end(key)
+            return self.entries[key][0]
+
+    def store(self, key, options, stats):
+        # Bound both small entries and the combined size of alternative patches.
+        count = sum(len(patch.nodes) for patches in options.values() for patch in patches)
+        if count > self.MAX_NODES:
+            return
+        while self.entries and (len(self.entries) >= 1024 or self.node_count + count > self.MAX_NODES):
+            _, (_, evicted_count) = self.entries.popitem(last=False)
+            self.node_count -= evicted_count
+        self.entries[key] = ((options, stats), count)
+        self.node_count += count
 
 
 def _prefer_ring_cost(candidate, incumbent):
@@ -249,15 +277,36 @@ def _fill_sections(nodes, plan, data, *, element_offset, base_seams_only=False):
         section_limit_errors = []
         constraint_errors = []
         sampling_cache = {}
+        left_states, right_states = states[section.left_seam], states[section.right_seam]
+        line_cache = None
         if section.kind == "LINE":
+            line_cache = data.get("_line_option_cache")
             widened = (section.id in dense_section_ids and
                        (section.left_seam in expanded_seams or section.right_seam in expanded_seams))
             line_stats[section.id] = {"line_planner": "projection", "unit_trial_count": 0,
                                       "local_repair_count": 0, "outer_count_attempts": 0,
                                       "direct_quad_count": 0}
+            line_parameters = dict(
+                best_only=seed_only, _seed_only=seed_only, max_added_elements=limit,
+                fixed_outer_boundary=fixed_outer_boundary,
+                max_transition_count=data.get("max_transition_count", DEFAULT_MAX_TRANSITION_COUNT),
+                min_size_ratio=data.get("min_size_ratio"), max_size_ratio=data.get("max_size_ratio"),
+                size_band_active=section.id not in dense_section_ids,
+                dense_sublayers=not fixed_outer_boundary and section.id in dense_section_ids,
+                proportional_cuts=widened, _numeric_tol=data["numeric_tol"],
+                allow_parity_split=section.left_seam in dense_seams or section.right_seam in dense_seams)
+        if line_cache is not None:
+            sampling_cache["unit_geometry"] = {"shared_templates": line_cache.unit_templates}
+            line_key = (source_chains[0].tobytes(), outer.tobytes(),
+                        tuple(s.tobytes() for s in left_states.values()),
+                        tuple(s.tobytes() for s in right_states.values()),
+                        h, tol, tuple(line_parameters.items()))
+            cached = line_cache.get(line_key)
+            if cached is not None:
+                options, line_stats[section.id] = cached
+                candidates.append(options)
+                continue
         if option_cache is not None:
-            left_states = states[section.left_seam]
-            right_states = states[section.right_seam]
             cache_key = (section.kind, section.corner, section.source_chains, outer.tobytes(),
                          tuple(s.tobytes() for s in left_states.values()),
                          tuple(s.tobytes() for s in right_states.values()),
@@ -275,19 +324,8 @@ def _fill_sections(nodes, plan, data, *, element_offset, base_seams_only=False):
                 try:
                     if section.kind == "LINE":
                         patches = plan_line(source_chains[0], outer, left, right, h, tol,
-                                            best_only=seed_only, _diagnostics=attempt_stats,
-                                            max_added_elements=limit,
-                                            fixed_outer_boundary=fixed_outer_boundary,
-                                            max_transition_count=data.get("max_transition_count", DEFAULT_MAX_TRANSITION_COUNT),
-                                            min_size_ratio=data.get("min_size_ratio"),
-                                            max_size_ratio=data.get("max_size_ratio"),
-                                            size_band_active=section.id not in dense_section_ids,
-                                            dense_sublayers=not fixed_outer_boundary and section.id in dense_section_ids,
-                                            proportional_cuts=widened,
-                                            allow_parity_split=(section.left_seam in dense_seams or
-                                                                section.right_seam in dense_seams),
-                                            _numeric_tol=data["numeric_tol"], _seed_only=seed_only,
-                                            _sampling_cache=sampling_cache)
+                                            _diagnostics=attempt_stats, _sampling_cache=sampling_cache,
+                                            **line_parameters)
                     else:
                         corner = np.r_[plan.front[section.corner], 0.0]
                         patches = plan_corner(section.kind, source_chains, outer, left, right,
@@ -339,6 +377,8 @@ def _fill_sections(nodes, plan, data, *, element_offset, base_seams_only=False):
         candidates.append(options)
         if option_cache is not None and not section_limit_errors:
             option_cache[cache_key] = options, line_stats.get(section.id)
+        if line_cache is not None and not section_limit_errors:
+            line_cache.store(line_key, options, line_stats[section.id])
         limit_errors.extend(section_limit_errors)
     try:
         eligible = candidates.copy()
@@ -448,9 +488,10 @@ def _fill_sections(nodes, plan, data, *, element_offset, base_seams_only=False):
                                                 patch.outer_ids[::-1][1:], patch.left_ids[::-1][1:]))].tolist(),
                         "size_error": patch.size_error,
                         "quality": patch.quality, **line_stats.get(section.id, {}),
-                        **sampling_details})
+                        **deepcopy(sampling_details)})
         for record in patch.units:
-            units.append({**record, "unit_id": len(units), "section_id": section.id,
+            units.append({**record, "boundary_counts": list(record["boundary_counts"]),
+                          "unit_id": len(units), "section_id": section.id,
                           "element_start": offset + record["element_start"],
                           "element_end": offset + record["element_end"],
                           "_polygon_ids": mapping[record["_polygon_ids"]].tolist()})

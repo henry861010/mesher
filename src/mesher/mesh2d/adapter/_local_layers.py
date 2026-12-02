@@ -790,8 +790,7 @@ class LocalLayers:
     def plan_target(self, job):
         plan = _world_section_plan(*_prepare_plan(self.mesh, job.source.ids, self.size, self.patterns.lines,
                                                   self.ratio, self.policy, _prepared_source=job.prepared,
-                                                  _preview_outer_contacts=not self.skip_final_balance,
-                                                  _skip_outer_balance=self.skip_final_balance, **self.plan_options()))
+                                                  **self.plan_options()))
         job.target = section_outline_points(plan)
         job.dense, job.corners = section_contact_indices(plan, job.target)
         if job.corners:

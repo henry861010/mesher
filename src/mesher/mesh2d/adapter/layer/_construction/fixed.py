@@ -206,7 +206,9 @@ def _measure_arc(build, a, b, end, peak, error):
     except ValueError:
         return inf, inf, inf
     ns, no = b[0] - a[0], b[1] - a[1]
-    _, extra, _ = band_edges(unit.nodes, unit.quads, unit.sides[0], unit.sides[2][::-1])
+    # A single quad joins its source and outer edge only at the strip ends.
+    extra = () if len(unit.quads) == 1 else band_edges(
+        unit.nodes, unit.quads, unit.sides[0], unit.sides[2][::-1])[1]
     if len(extra):
         peak = max(peak, float(extra.max()))
         error += (ns + no) * float(np.mean(extra ** 2))
@@ -219,7 +221,7 @@ def _measure_arc(build, a, b, end, peak, error):
 
 
 def unit_paths(source, outer, left, right, old, size_error, tol, cache, stats, budget,
-               *, assemble, cap=None, cut_stations=None):
+               *, assemble, cap=None, cut_stations=None, old_built=False):
     """Yield verified partitions. Validate only arcs selected by the sparse DAG.
 
     Each relaxation starts with a lower bound on peak and interior-node cost.
@@ -235,7 +237,9 @@ def unit_paths(source, outer, left, right, old, size_error, tol, cache, stats, b
     if allowance < 0 or min(n, m) <= 1:
         return
     observed = {}
-    emitted = set()
+    # The caller already has this exact front and partition when its seed
+    # succeeded, including any local cut repairs made during construction.
+    emitted = {tuple(old)} if old_built else set()
     def construct(path):
         key = tuple(path)
         if key in emitted:

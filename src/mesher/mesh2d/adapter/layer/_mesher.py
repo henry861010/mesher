@@ -153,7 +153,6 @@ def _prepare_layer_source(mesh, outline_i, element_size, pattern_lines, expand_r
     if repair_slots and area(data["source"]) < 0:
         from ._repair.slots import _repair_features, repair_slots as stage_repairs, repairs_for_target
         _expansion_distances(data)
-        normalized = _normalized_mesh(mesh, data)
         # Repair sampling uses element_size; coverage and the front use expand_h.
         repair_cap = (None if repair_max_element_size is None else
                       min(repair_max_element_size, float(element_size)) / data["scale"])
@@ -163,12 +162,15 @@ def _prepare_layer_source(mesh, outline_i, element_size, pattern_lines, expand_r
                 repair_features = _repair_features(data)
             if target is not None:
                 repair_features = repairs_for_target(repair_features, data, target[1])
-            repair = stage_repairs(normalized, data, max_added_elements=max_added_elements,
-                                   repair_max_element_size=repair_cap,
-                                   blocked_repairs=blocked, reserved_repairs=reserved_repairs,
-                                   features=repair_features,
-                                   standalone_space=(lambda: standalone_space(mesh, data))
-                                   if free_space is None else None)
+            repair = None
+            if repair_features:
+                repair = stage_repairs(_normalized_mesh(mesh, data), data,
+                                       max_added_elements=max_added_elements,
+                                       repair_max_element_size=repair_cap,
+                                       blocked_repairs=blocked, reserved_repairs=reserved_repairs,
+                                       features=repair_features,
+                                       standalone_space=(lambda: standalone_space(mesh, data))
+                                       if free_space is None else None)
         except QuadLayerError as error:
             error.context.setdefault("stage", "slot_repair")
             raise
@@ -413,7 +415,8 @@ def _prepare_plan(mesh, outline_i, element_size, pattern_lines, expand_ratio, to
         prior = _prepared_source
         data = _prepare(mesh, prior["ids"], element_size, prior["pattern_records"].index, expand_ratio, tolerance,
                         expand_size=prior["world_expand_h"], _frame=prior, _semantic_directions=prior["directions"])
-        data.update(min_expand_ratio=prior["min_expand_ratio"], growth_space=prior["growth_space"],
+        data.update(_line_option_cache=prior.get("_line_option_cache"),
+                    min_expand_ratio=prior["min_expand_ratio"], growth_space=prior["growth_space"],
                     source_owner=prior["source_owner"], _source_mesh=mesh,
                     _repair_diagnostics=prior["_repair_diagnostics"])
         for key in ("expansion", "snapped", "supports", "narrow_bands", "edge_guide_offsets",

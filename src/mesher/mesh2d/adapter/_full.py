@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import math
+from functools import partial
 from time import perf_counter
 from typing import Any
 
@@ -26,6 +27,7 @@ from ._full_geometry import (_edges, _interface_ids, complement_domains, discove
 from ._quality import quad_shape
 from ._join_movement import JoinMovement, fixed_ids
 from ._join_transaction import build_joined_layer
+from .layer._construction.sections import LineOptionCache
 from .layer import QuadLayerError
 from .layer._errors import layer_error
 from .layer._geometry import BoxIndex, area, cross
@@ -229,8 +231,9 @@ def _validate_complete(mesh, source_nodes, source_elements, outer, outer_ids, *,
                         tolerance.normalized(scale))
 
 
-def _build_prepared_layer(working, outline, source, size, **options):
+def _build_prepared_layer(working, outline, source, size, *, line_cache=None, **options):
     """Repair and transition share one source budget and diagnostic total."""
+    source = dict(source, _line_option_cache=line_cache)
     repair = source["_repair_diagnostics"]
     previous_count = repair["repair_added_elements"]
     check_element_limit(previous_count + 1, 1_000_000, stage="layer_construction",
@@ -429,6 +432,7 @@ def generate_full_adaptive_mesh(
         mesh.replace_data(nodes=completed.nodes, elements=completed.elements)
         return FullAdaptiveMeshResult(mesh, outer_ids, layer_outlines, diagnostics, policy, front_chains)
 
+    build_layer = partial(_build_prepared_layer, line_cache=LineOptionCache())
     pattern_index = PatternIndex(patterns)
     movement = JoinMovement(locked, topology.outer_outline, pattern_index, policy)
     join_stats = dict(candidate_pairs=0, candidate_layouts=0, patch_trials=0, recomputed_fronts=0)
@@ -446,7 +450,7 @@ def generate_full_adaptive_mesh(
                                small_element_size=small_element_size, small_element_group_count=small_element_group_count,
                                dense_mapping_angle=dense_mapping_angle, dense_min_gap_ratio=dense_min_gap_ratio)
                 local = LocalLayers(sources.mesh, sources.outlines, topology.outer_outline, pattern_index,
-                                    options, _build_prepared_layer, _build_global_grid,
+                                    options, build_layer, _build_global_grid,
                                     movement=movement, join_stats=join_stats)
                 local.initial_repairs = sources.repairs
         if local is not None:
@@ -472,7 +476,7 @@ def generate_full_adaptive_mesh(
         current, diagnostics = [], []
         for boundary_index, outline in enumerate(outlines):
             result = _call(
-                lambda: _build_prepared_layer(working, outline, sources.prepared[boundary_index], size,
+                lambda: build_layer(working, outline, sources.prepared[boundary_index], size,
                             tolerance=policy, min_expand_ratio=floor,
                             expand_ratio=ratio, pattern_lines=patterns,
                             max_transition_count=max_transition_count,
@@ -493,13 +497,12 @@ def generate_full_adaptive_mesh(
 
     final_index, final_size = len(sizes) - 1, sizes[-1]
 
-    def plan_fronts(skip_balance):
+    def plan_fronts():
         fronts, contact_indices, gap_limited = [], [], []
         for boundary_index, outline in enumerate(outlines):
             plan = _call(lambda: _world_section_plan(*_prepare_plan(
                              working, outline, final_size, patterns, ratio, policy, min_expand_ratio=floor,
-                             _prepared_source=sources.prepared[boundary_index], _preview_outer_contacts=not skip_balance,
-                             _skip_outer_balance=skip_balance,
+                             _prepared_source=sources.prepared[boundary_index],
                              max_transition_count=max_transition_count, min_size_ratio=min_size_ratio,
                              max_size_ratio=max_size_ratio,
                              small_element_size=small_element_size,
@@ -562,7 +565,7 @@ def generate_full_adaptive_mesh(
             prepared = sources.prepared[boundary_index]
             if corners:
                 prepared = dict(prepared, balanced_outer_targets={k: front[i] for k, i in corners.items()})
-            result = _call(lambda: _build_prepared_layer(
+            result = _call(lambda: build_layer(
                                 final_mesh, outline, prepared, final_size, expand_ratio=ratio,
                                 tolerance=policy, min_expand_ratio=floor,
                                 pattern_lines=patterns, outline_o=target_ids, fixed_outer_boundary=True,
@@ -595,7 +598,7 @@ def generate_full_adaptive_mesh(
                     regions[i] = baseline[i]
 
     for skip_balance in (False, True):
-        fronts, contact_indices, gap_limited = plan_fronts(skip_balance)
+        fronts, contact_indices, gap_limited = plan_fronts()
         moved_contacts = any(corners for _, corners in contact_indices)
         try:
             fronts, baseline, regions = sample_regions(fronts)

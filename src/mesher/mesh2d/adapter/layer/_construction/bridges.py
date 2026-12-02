@@ -13,15 +13,32 @@ def band_edges(nodes, quads, source, outer):
     Only the interior connections are choices of the LINE planner.
     """
     source, outer = np.asarray(source), np.asarray(outer)
-    a, b = quads.ravel(), np.roll(quads, -1, axis=1).ravel()
-    forward = np.isin(a, source) & np.isin(b, outer)
-    reverse = np.isin(b, source) & np.isin(a, outer)
+    # Unit and section patches use local node IDs. Classify each node once,
+    # including a node that belongs to both rows. Committed sections can use
+    # sparse IDs from a much larger mesh, so keep that lookup section-sized.
+    if len(nodes) <= 4 * (quads.size + len(source) + len(outer)):
+        rows = np.zeros(len(nodes), dtype=np.uint8)
+        rows[source] = 1
+        rows[outer] |= 2
+        membership = rows[quads]
+        in_source, in_outer = (membership & 1) != 0, (membership & 2) != 0
+    else:
+        in_source, in_outer = np.isin(quads, source), np.isin(quads, outer)
+    following = [1, 2, 3, 0]
+    forward = (in_source & in_outer[:, following]).ravel()
+    reverse = (in_outer & in_source[:, following]).ravel()
+    a, b = quads.ravel(), quads[:, following].ravel()
     selected = np.flatnonzero(forward | reverse)
     i = np.where(forward[selected], a[selected], b[selected])
     j = np.where(forward[selected], b[selected], a[selected])
     keep = ~(((i == source[0]) & (j == outer[0])) |
              ((i == source[-1]) & (j == outer[-1])))
-    edges = np.unique(np.column_stack((i[keep], j[keep])), axis=0)
+    if not np.any(keep):
+        return np.empty((0, 2), dtype=quads.dtype), np.empty(0), np.empty(0, dtype=np.intp)
+    # Node IDs are nonnegative int32 indices. Packed integer sorting gives
+    # the same lexicographic order as sorting pairs, without a structured dtype.
+    keys = np.unique((i[keep].astype(np.int64) << 32) | j[keep])
+    edges = np.column_stack((keys >> 32, keys & 0xffffffff)).astype(quads.dtype, copy=False)
     tangent = nodes[outer[-1], :2] - nodes[outer[0], :2]
     tangent = tangent / np.linalg.norm(tangent)
     delta = nodes[edges[:, 1], :2] - nodes[edges[:, 0], :2]

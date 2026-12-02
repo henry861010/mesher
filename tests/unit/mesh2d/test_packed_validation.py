@@ -31,6 +31,16 @@ class PackedValidationTests(unittest.TestCase):
         np.testing.assert_array_equal(np.concatenate([i for i, _ in batches]), rows)
         np.testing.assert_array_equal(np.concatenate([j for _, j in batches]), np.concatenate(expected))
         np.testing.assert_array_equal(tree.query(queries[-1], query_max[-1]), expected[-1])
+        # Keep leading, trailing, and whole-batch misses in correspondence
+        # with their finite guides, even if the hit iterator skipped them.
+        misses = np.full((260, 2), 2000.)
+        lower_queries = np.vstack((misses, queries, misses))
+        upper_queries = np.vstack((misses, query_max, misses))
+        hits = list(tree.query_many(lower_queries, upper_queries))
+        self.assertEqual(len(hits), len(lower_queries))
+        self.assertFalse(any(len(row) for row in hits[:260] + hits[-260:]))
+        for actual, wanted in zip(hits[260:-260], expected):
+            np.testing.assert_array_equal(actual, wanted)
         empty = PackedBoxes(lower[:0], upper[:0])
         self.assertEqual(empty.query([0., 0.], [1., 1.]).size, 0)
 
