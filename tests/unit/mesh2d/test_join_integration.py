@@ -4,8 +4,11 @@ import unittest
 
 import numpy as np
 
-from mesher.mesh2d.adapter import generate_full_adaptive_mesh
+from mesher.mesh2d.adapter import QuadLayerError, _full, generate_full_adaptive_mesh
+from mesher.tolerance import GeometryTolerance
 from mesher.mesh2d.editor import EditorMesh2D
+from tests.unit.mesh2d import test_full_adaptive_mesh as full_checks
+from tests.unit.mesh2d import test_quad_layer_patterns as pattern_checks
 from tests.unit.mesh2d.test_full_adaptive_mesh import _block, _cell_mesh, _rectangle
 from tests.unit.mesh2d.test_join_lookahead import block
 from tests.unit.mesh2d.test_join_shapes import sampled_pair
@@ -15,7 +18,162 @@ def merges(result):
     return [e for e in result.diagnostics['contact_events'] if e['kind'] == 'region_merge']
 
 
+def swept_pair(x):
+    first, second = _cell_mesh(_block()), _cell_mesh(_block())
+    second.nodes[:, :2] += [x, 4.]
+    return EditorMesh2D.merge(first, second)
+
+
 class JoinIntegrationTests(unittest.TestCase):
+    def test_visible_normal_clearance_closes_at_the_inclusive_threshold(self):
+        exact = 2.**-10  # binary-exact end positions on both sides of the threshold
+        cases = ((1.9995, .001, True), (2.-exact, exact, True),
+                 (2.-exact-1e-7, exact, False), (1.995, .001, False))
+        for x, shape in ((0., 'rectangle'), (3.4, 'corner_extension')):
+            for size, tolerance, joined in cases:
+                with self.subTest(x=x, size=size):
+                    mesh = swept_pair(x)
+                    result = full_checks.FullAdaptiveMeshTests().run_full(
+                        mesh, [size], _rectangle(-6, -6, 13, 14), tolerance=tolerance)
+                    self.assertEqual([e['shape'] for e in merges(result)], [shape] if joined else [])
+                    if not joined:
+                        a, b = result.front_chains[0]
+                        clearance = mesh.nodes[b[0].nodes, 1].min() - mesh.nodes[a[0].nodes, 1].max()
+                        self.assertAlmostEqual(clearance, 2.-size)
+
+    def test_clearance_patch_retains_a_crossing_pattern(self):
+        mesh = swept_pair(0.)
+        guide = [(1., 2.), (1., 4.)]
+        result = full_checks.FullAdaptiveMeshTests().run_full(
+            mesh, [1.9995], _rectangle(-6, -6, 13, 14), pattern_lines=[guide], tolerance=.001)
+        self.assertEqual([e['shape'] for e in merges(result)], ['rectangle'])
+        pattern_checks.QuadLayerPatternRegressionTests.assert_axis_covered(self, mesh, *guide)
+
+    def test_point_identity_survives_nearby_ordinates_and_final_fill(self):
+        for remote in ('lower_line', 'upper_line', 'seed'):
+            for sizes in ([2.], [2., 1.]):
+                with self.subTest(remote=remote, sizes=sizes):
+                    mesh = swept_pair(4.)
+                    guides = []
+                    if remote == 'seed':
+                        third = _cell_mesh(_block())
+                        third.nodes[:, :2] += [10., 2.9993]
+                        mesh = EditorMesh2D.merge(mesh, third)
+                    else:
+                        y = 2.9993 if remote == 'lower_line' else 3.0007
+                        guides = [[(9., y), (12., y)]]
+                    result = full_checks.FullAdaptiveMeshTests().run_full(
+                        mesh, sizes, _rectangle(-6, -6, 16 if remote == 'seed' else 13, 14),
+                        pattern_lines=guides, tolerance=.001)
+                    self.assertFalse(merges(result))
+                    event, = [e for e in result.diagnostics['contact_events'] if e['kind'] == 'point_contact']
+                    self.assertEqual((event['layer_index'], event['added_elements'], event['patch_area']), (0, 0, 0.))
+                    a, b = result.front_chains[0][:2]
+                    self.assertEqual(set(a[0].nodes) & set(b[0].nodes), {event['node_id']})
+                    np.testing.assert_array_equal(mesh.nodes[event['node_id'], :2], [3., 3.])
+                    for guide in guides:
+                        pattern_checks.QuadLayerPatternRegressionTests.assert_axis_covered(self, mesh, *guide)
+
+    def test_remote_seed_preserves_positive_corner_overlap(self):
+        third = _cell_mesh(_block())
+        third.nodes[:, :2] += [10., 2.9993]
+        mesh = EditorMesh2D.merge(swept_pair(4.), third)
+        result = full_checks.FullAdaptiveMeshTests().run_full(
+            mesh, [2.0004], _rectangle(-6, -6, 16, 14), tolerance=.001)
+        event, = merges(result)
+        self.assertEqual(event['shape'], 'corner_extension')
+        self.assertGreater(event['added_elements'], 0)
+        self.assertGreater(event['repair_area'], 0.)
+
+    def test_validation_rejects_a_pattern_shift_smaller_than_model_tolerance(self):
+        mesh = swept_pair(4.)
+        source = mesh.nodes.copy(), mesh.elements.copy()
+        guide = np.array([[(9., 2.9993), (12., 2.9993)]])
+        outer = _rectangle(-6, -6, 13, 14)
+        result = generate_full_adaptive_mesh(mesh, [2.], outer_outline=outer, pattern_lines=guide, tolerance=.001)
+        x, y = mesh.nodes[:, :2].T
+        shift = (x >= 9.) & (x <= 12.) & (abs(y-2.9993) < 1e-12)
+        self.assertTrue(shift.any())
+        mesh.nodes[shift, 1] = 3.
+        with self.assertRaisesRegex(QuadLayerError, 'pattern') as caught:
+            _full._validate_complete(mesh, *source, outer, result.outer_outline, patterns=guide,
+                                     tolerance=GeometryTolerance(.001))
+        self.assertEqual(caught.exception.context['pattern_index'], 0)
+
+    def test_parallel_and_corner_sweeps_use_the_planned_front(self):
+        # A distant guide changes the canonical face ordinate, while the
+        # material support that determines the top edge's advance is y=2.
+        guide = [(9., 1.9992), (12., 1.9992)]
+        for x, shape, area in ((0., 'rectangle', 4.), (3.4, 'corner_extension', 8.4)):
+            for sizes in ([2.], [2.0004], [2., 1.]):
+                with self.subTest(x=x, sizes=sizes):
+                    mesh = swept_pair(x)
+                    original = mesh.nodes.copy()
+                    result = generate_full_adaptive_mesh(mesh, sizes, outer_outline=_rectangle(-6, -6, 13, 14),
+                                                         pattern_lines=[guide], tolerance=.001)
+                    event, = merges(result)
+                    self.assertEqual((event['layer_index'], event['shape']), (0, shape))
+                    for layer in result.diagnostics['active_fronts']:
+                        front, = layer
+                        self.assertEqual(front['boundary_indices'], [0, 1])
+                    self.check_patch_and_neighbors(mesh, event, area)
+                    pattern_checks.QuadLayerPatternRegressionTests.assert_axis_covered(self, mesh, *guide)
+                    np.testing.assert_array_equal(mesh.nodes[:len(original)], original)
+
+    def test_swept_tips_share_a_single_node(self):
+        mesh = swept_pair(4.)
+        result = generate_full_adaptive_mesh(mesh, [2., 1.], outer_outline=_rectangle(-6, -6, 13, 14),
+                                             pattern_lines=[[(9., 1.9992), (12., 1.9992)]])
+        self.assertFalse(merges(result))
+        event, = [e for e in result.diagnostics['contact_events'] if e['kind'] == 'point_contact']
+        self.assertEqual((event['layer_index'], event['added_elements']), (0, 0))
+        a, b = result.front_chains[0]
+        self.assertEqual(set(a[0].nodes) & set(b[0].nodes), {event['node_id']})
+        np.testing.assert_array_equal(mesh.nodes[event['node_id'], :2], [3., 3.])
+
+    def test_distant_material_support_does_not_shorten_a_reachable_sweep(self):
+        # The overlay contains this ordinate even though the third seed
+        # is entirely outside both swept regions.
+        remote = _cell_mesh(_block())
+        remote.nodes[:, :2] += [10., 2.9993]
+        for x, shape in ((0., 'rectangle'), (3.4, 'corner_extension')):
+            with self.subTest(x=x):
+                mesh = EditorMesh2D.merge(swept_pair(x), remote)
+                result = generate_full_adaptive_mesh(mesh, [2.], outer_outline=_rectangle(-6, -6, 16, 14))
+                event, = merges(result)
+                self.assertEqual((event['layer_index'], event['boundary_indices'], event['shape']),
+                                 (0, [0, 1], shape))
+
+    def test_interior_source_node_sets_the_swept_support(self):
+        for x in (0., 3.4):
+            with self.subTest(x=x):
+                mesh = swept_pair(x)
+                xy = mesh.nodes[:, :2]
+                xy[xy[:, 1] >= 4., 1] += .0004
+                # The top side's endpoints stay at y=2. Only its interior
+                # node makes the planned advance reach the opposing front.
+                xy[(xy[:, 0] == 1.) & (xy[:, 1] == 2.), 1] += .0008
+                result = generate_full_adaptive_mesh(mesh, [2.], outer_outline=_rectangle(-6, -6, 13, 14))
+                event, = merges(result)
+                self.assertEqual((event['layer_index'], event['boundary_indices']), (0, [0, 1]))
+
+    def test_separated_and_occluded_sweeps_keep_distinct_fronts(self):
+        # The opposing guides move both face supports toward the middle.
+        # Although those proxy sweeps overlap, the real fronts have .0015 clearance.
+        guides = [[(9., y), (12., y)] for y in (2.0008, 3.9992)]
+        # The wall forces local scheduling in the gap control. Its notch
+        # separates even overlapping sweeps in the second geometry.
+        wall = _rectangle(-.75, -6, 13, 14)
+        notch = [(-6,-6), (13,-6), (13,14), (-6,14), (-6,3.4), (6,3.4), (6,2.6), (-6,2.6)]
+        for x in (0., 3.4):
+            for size, outer in ((1.9985, wall), (1.9995, notch), (2.0004, notch)):
+                with self.subTest(x=x, size=size):
+                    result = generate_full_adaptive_mesh(swept_pair(x), [size], outer_outline=outer,
+                                                         pattern_lines=guides, tolerance=.001)
+                    events = {e['kind'] for e in result.diagnostics['contact_events']}
+                    self.assertIn('constrained_layer', events)
+                    self.assertTrue(events.isdisjoint({'region_merge', 'point_contact'}))
+
     def check_patch_and_neighbors(self, mesh, event, expected_area):
         start, end = event['element_start'], event['element_end']
         cells = mesh.elements

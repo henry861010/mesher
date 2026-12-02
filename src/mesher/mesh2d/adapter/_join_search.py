@@ -3,7 +3,8 @@ from dataclasses import replace
 
 import numpy as np
 
-from ._contact import Side, _advance, sweep_roundoff
+from ...tolerance import within_distance
+from ._contact import Side, SweepPlan, _advance, sweep_roundoff
 from ._full_geometry import full_expand_size
 from .layer._geometry import BoxIndex, point_location
 
@@ -14,11 +15,29 @@ def active_edges(loop):
                      if owner is not None)
 
 
+def growth_sides(loop, owner, nodes, tolerance):
+    """Pair the face's straight runs with their actual outward supports."""
+    from ._merge_patch import runs
+    sides = []
+    for run in runs(loop):
+        support = None
+        if nodes is not None and None not in run.nodes:
+            normal_axis = 1 - run.axis
+            ordinates = nodes[run.nodes, normal_axis]
+            canonical = run.points[0, normal_axis]
+            # Larger deviations belong to deliberate projections of oblique
+            # joins. Those have their own physical visibility and clipping.
+            if np.any(ordinates != canonical) and np.all(np.abs(ordinates - canonical) <= tolerance):
+                support = float(ordinates.max() if run.normal > 0 else ordinates.min())
+        sides.append(Side(tuple(run.points[0]), tuple(run.points[-1]), owner, support))
+    return sides
+
+
 class ContactSearch:
     def __init__(self, stats):
         self.stats = stats
         self.layer = None
-        self.sweeps = {}
+        self.plans = {}
         self.footprints = {}
         self.windows = {}
         self.witness_faces = set()
@@ -30,7 +49,7 @@ class ContactSearch:
     def begin(self, layer):
         if layer != self.layer:
             self.layer = layer
-            self.sweeps.clear()
+            self.plans.clear()
             self.footprints.clear()
             self.windows.clear()
             self.witness_faces.clear()
@@ -46,7 +65,7 @@ class ContactSearch:
             if np.all(high >= lo) and np.all(low <= hi):
                 affected.add(key)
                 self.windows.pop(key)
-                self.sweeps.pop(key, None)
+                self.plans.pop(key, None)
                 self.footprints.pop(key, None)
         if affected:
             self.witness_faces = {face - affected for face in self.witness_faces}
@@ -86,17 +105,16 @@ class ContactSearch:
             failures.extend(dict(row, source_groups=[owners[i] for i in row['source_groups']]) for row in rejected)
         return sorted(layouts, key=layout_order), failures
 
-    def witnesses(self, loops, space, size, patterns, ratio, floor, policy):
-        from ._merge_patch import runs
+    def witnesses(self, loops, space, size, patterns, ratio, floor, policy, nodes=None):
         keys = [active_edges(loop) for loop in loops]
         for loop, key in zip(loops, keys):
-            if key not in self.sweeps:
-                sides = [Side(tuple(r.points[0]), tuple(r.points[-1]), 0) for r in runs(loop)]
-                fresh, _ = _advance(sides, size, patterns, ratio, floor, policy, space, None)
-                self.sweeps[key] = fresh
+            if key not in self.plans:
+                sides = growth_sides(loop, 0, nodes, policy.absolute)
+                plan = _advance(sides, size, patterns, ratio, floor, policy, space, None)
+                self.plans[key] = plan
                 margin = full_expand_size(size) * ratio
-                if fresh:
-                    bounds = np.asarray([s.bounds for s in fresh])
+                if plan.sweeps:
+                    bounds = np.asarray([s.bounds for s in plan.sweeps])
                     self.windows[key] = bounds[:, :2].min(axis=0)-margin, bounds[:, 2:].max(axis=0)+margin
                 self.stats["recomputed_fronts"] += 1
         # A face already checked certifies all pairs inside its intersection
@@ -112,7 +130,7 @@ class ContactSearch:
         return self._face_witnesses(keys)
 
     def _find_witnesses(self, keys, changed, size, tolerance):
-        groups = [self.sweeps[key] for key in keys]
+        groups = [self.plans[key].sweeps for key in keys]
         sweeps = [s for group in groups for s in group]
         if not sweeps or len(keys) < 2:
             return
@@ -135,7 +153,16 @@ class ContactSearch:
                 hi = np.minimum(bounds[i, 2:], bounds[j, 2:])
                 padding = np.maximum(roundoff[i], roundoff[j])
                 if np.any(hi < lo - padding):
-                    continue
+                    # A positive-width strip can close a sub-tolerance normal gap.
+                    # Keep tangential and point comparisons at floating precision.
+                    axis = int(np.argmax(lo - hi))
+                    if (hi[1-axis] - lo[1-axis] <= padding[1-axis] or
+                            not within_distance(lo[axis], hi[axis], tolerance)):
+                        continue
+                    forward = 1 if bounds[i, axis+2] < bounds[j, axis] else -1
+                    if any((axis, sign) not in zip(s.expanding_axes, s.signs)
+                           for s, sign in ((sweeps[i], forward), (sweeps[j], -forward))):
+                        continue
                 left, right = sorted((i, j))
                 a, b = owners[left], owners[right]
                 found.setdefault((keys[a], keys[b]), []).append(
@@ -156,7 +183,7 @@ class ContactSearch:
             a, b = owners[left], owners[right]
             for owner in (a, b):
                 if owner not in bound:
-                    bound[owner] = [replace(s, side=replace(s.side, owner=owner)) for s in self.sweeps[keys[owner]]]
+                    bound[owner] = self.plan_for_owner(keys[owner], owner).sweeps
             if a > b:
                 a, b = b, a
                 hits = [(j, i, lo, hi, padding) for i, j, lo, hi, padding in hits]
@@ -164,10 +191,15 @@ class ContactSearch:
                             for i, j, lo, hi, padding in sorted(hits, key=lambda h: (h[0], h[1]))]
         return events
 
+    def plan_for_owner(self, key, owner):
+        plan = self.plans[key]
+        sweeps = [replace(s, side=replace(s.side, owner=owner)) for s in plan.sweeps]
+        return SweepPlan(sweeps, plan.guide_offsets)
+
     def footprint(self, domain, loop, owner, advance):
         key = active_edges(loop)
         if key not in self.footprints:
-            growth = advance(domain, loop, owner)
+            growth = advance(domain, loop, owner, planned=self.plan_for_owner(key, owner), exact_reach=True)
             footprint = None
             if growth.assignments is not None:
                 x, y = growth.axes
@@ -179,7 +211,7 @@ class ContactSearch:
             self.footprints[key] = footprint
         return self.footprints[key]
 
-    def reachable(self, domain, loops, events, advance):
+    def reachable(self, domain, loops, events, advance, *, space):
         """Intersect free slabs only for new or invalidated pairs on this layer."""
         reached = {}
         self.points = {}
@@ -192,7 +224,7 @@ class ContactSearch:
             if key not in self.pair_contacts:
                 first = self.footprint(domain, loops[a], a, advance)
                 second = self.footprint(domain, loops[b], b, advance)
-                visible, point = intersect_sweeps(first, second, hits)
+                visible, point = intersect_sweeps(first, second, hits, space=space)
                 self.pair_contacts[key] = pair, visible, point
             owners, visible, point = self.pair_contacts[key]
             if not visible:
@@ -209,7 +241,36 @@ class ContactSearch:
         return reached
 
 
-def intersect_sweeps(first, second, hits):
+def clearance_points(first, second, lower, upper, axis, left_end, padding, space):
+    """Certify open strips between two actual slab ends, including wall clipping."""
+    tangent = 1 - axis
+    low, high, first_index = first
+    other_low, other_high, second_index = second
+    # The bounds intersect tangentially but are reversed across the clearance.
+    begin, end = np.minimum(lower, upper), np.maximum(lower, upper)
+    # Each footprint must reach its own target, even if other sweeps of
+    # the same owner occupy some of the space between these two targets.
+    left_lo, left_hi = begin.copy(), end.copy()
+    left_lo[axis] = left_hi[axis] = left_end
+    right_end = lower[axis] if left_end == upper[axis] else upper[axis]
+    for i in first_index.query(left_lo-padding, left_hi+padding):
+        left = np.maximum(begin, low[i])
+        right = np.minimum(end, high[i])
+        left[axis] = right[axis] = right_end
+        for j in second_index.query(left-padding, right+padding):
+            lo = max(left[tangent], other_low[j, tangent])
+            hi = min(right[tangent], other_high[j, tangent])
+            if hi - lo <= padding[tangent]:
+                continue
+            station = lo + (hi-lo)*.5
+            if any(span.start < begin[axis] and end[axis] < span.end
+                   for span in space.region.section_after(axis, station)):
+                point = begin + (end-begin)*.5
+                point[tangent] = station
+                yield point
+
+
+def intersect_sweeps(first, second, hits, *, space):
     if first is None or second is None:
         return [], None
     low, high, left_index = first
@@ -219,6 +280,14 @@ def intersect_sweeps(first, second, hits):
     shared_tip = False
     extent = np.zeros(2)
     for lower, upper, first_sweep, second_sweep, padding in hits:
+        if np.any(upper < lower - padding):
+            axis = int(np.argmax(lower - upper))
+            sign = first_sweep.signs[first_sweep.expanding_axes.index(axis)]
+            left_end = upper[axis] if sign > 0 else lower[axis]
+            for point in clearance_points(first, second, lower, upper, axis, left_end, padding, space):
+                visible.append((point, first_sweep.side, second_sweep.side))
+                all_points = False
+            continue
         for i in left_index.query(lower-padding, upper+padding):
             left, right = np.maximum(lower, low[i]), np.minimum(upper, high[i])
             for j in right_index.query(left-padding, right+padding):

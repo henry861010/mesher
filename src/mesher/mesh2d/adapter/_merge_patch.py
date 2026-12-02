@@ -11,7 +11,7 @@ from ._free_faces import plan_attachment, pairs, key
 from ._join_guide_rows import finite_guide_strip
 from ._join_shapes import CapCoordinates, MAX_CAP_ANGLE, exceeds_cap_angle, lip_layouts, layout_order, prefer_unconfined_seal, welded_caps
 from ._join_search import visible_spans
-from ._quality import exceeds_join_aspect, quad_shape, quality_summary
+from ._quality import quad_shape, quality_summary
 from .layer._geometry import area, intervals_cover, point_location, segment_contacts
 from .layer._patterns import AxisPattern, covered_intervals
 from .layer._types import QuadLayerError
@@ -186,7 +186,7 @@ def _assess_patch(patch, mesh, anchors, tol, errors):
             xy[node] = mesh.nodes[old, :2]
     quality = quality_summary(*quad_shape(xy[patch.mesh.elements], min_edge=tol, with_edge_length=True))
     worst, least = quality['max_aspect_ratio'], quality['min_scaled_jacobian']
-    if not np.isfinite(worst) or not least > 0 or exceeds_join_aspect(worst):
+    if not np.isfinite(worst) or not least > 0:
         errors.append(dict(code="contact_quality", max_aspect_ratio=worst, min_scaled_jacobian=least))
         return None
     return (max(worst, 1/least), patch.mesh.element_count), patch, quality
@@ -223,15 +223,13 @@ def build_join(mesh, layout, patterns, previous, size, policy, cap, preflight=No
             inverse_anchors.update(zip(map(tuple, proxy), actual))
         for proxy, actual in zip(mapped_lips, (left, right)):
             inverse_anchors.update(zip(map(tuple, proxy), actual))
-    best, errors = None, []
-    # Even when the lips have equal counts, a guide can split them into
-    # subfaces with unequal counts. Try strips if the ordinary fill failed.
+    assessed, errors = [], []
+    # Compare the welded quality of each available fill for these fixed lips.
     for strips in (False, True):
-        if strips and best is not None and len(left) == len(right):
-            continue
         try:
             patch = build_constrained_region(mapped_polygon, fixed_chains=mapped_lips, pattern_lines=mapped_guides,
                                              sizing_patterns=mapped_guides[:len(lines)], bridges=bridges,
+                                             physical_pattern_count=len(mapped_guides) if coordinates else len(lines),
                                              element_size=target, tolerance=policy, max_added_elements=1_000_000,
                                              max_transition_count=cap, prefer_strips=strips)
             if coordinates is not None:
@@ -252,31 +250,40 @@ def build_join(mesh, layout, patterns, previous, size, policy, cap, preflight=No
                             raise QuadLayerError("oblique patch did not retain the fixed guide",
                                                  code="fixed_boundary_conflict", line=line.tolist())
             assessment = _assess_patch(patch, mesh, anchors, policy.absolute, errors)
-            if assessment is not None and (best is None or assessment[0] < best[0]):
-                best = assessment
+            if assessment is not None:
+                assessed.append(assessment)
         except QuadLayerError as err:
             if err.code in {"numeric_range_exceeded", "element_limit_exceeded"}:
                 raise
             errors.append((err.code, str(err)))
-    if best is None and len(lines):
+    if len(lines):
         # A finite guide can force the rectangular decomposition to carry a
         # short hard edge into a cell with a much longer frozen lip edge.
         patch = finite_guide_strip(layout, lines, axis, policy.absolute, cap, 1_000_000)
         if patch is not None:
-            best = _assess_patch(patch, mesh, anchors, policy.absolute, errors)
-    if best is None:
+            assessment = _assess_patch(patch, mesh, anchors, policy.absolute, errors)
+            if assessment is not None:
+                assessed.append(assessment)
+    lip_edges = {key(i, j) for chain in (li, ri) for i, j in zip(chain, chain[1:])}
+    for _, patch, quality in sorted(assessed, key=lambda row: row[0]):
+        try:
+            attachment = plan_attachment(mesh, patch.mesh, anchors)
+            boundary = list(map(int, attachment.mapping[patch.outer_outline]))
+            perimeter_edges = [key(i, j) for i, j in pairs(boundary)]
+            free = [e for e in perimeter_edges if e not in lip_edges]
+            if not lip_edges.issubset(perimeter_edges) or len(free) + len(lip_edges) != len(boundary):
+                raise QuadLayerError("a contact patch split a frozen edge", code="fixed_boundary_conflict")
+            if preflight is not None:
+                preflight(attachment, boundary, lip_edges, free)
+        except QuadLayerError as err:
+            if err.code in {"numeric_range_exceeded", "element_limit_exceeded"}:
+                raise
+            errors.append((err.code, str(err)))
+            continue
+        break
+    else:
         raise QuadLayerError("no valid fixed-edge quadrangulation of the contact gap",
                              code="unmeshable_section_layout", reasons=errors)
-    _, patch, quality = best
-    attachment = plan_attachment(mesh, patch.mesh, anchors)
-    lip_edges = {key(i, j) for chain in (li, ri) for i, j in zip(chain, chain[1:])}
-    boundary = list(map(int, attachment.mapping[patch.outer_outline]))
-    perimeter_edges = [key(i, j) for i, j in pairs(boundary)]
-    free = [e for e in perimeter_edges if e not in lip_edges]
-    if not lip_edges.issubset(perimeter_edges) or len(free) + len(lip_edges) != len(boundary):
-        raise QuadLayerError("a contact patch split a frozen edge", code="fixed_boundary_conflict")
-    if preflight is not None:
-        preflight(attachment, boundary, lip_edges, free)
     combined = attachment.commit()
     footprint = combined.nodes[boundary, :2]
     bridge_details = []

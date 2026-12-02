@@ -405,9 +405,13 @@ One layer of lookahead reserves the endpoints of a visible overlap before
 sampling. The adapter tries an aligned rectangle, alignment by sliding free
 nodes, a cap angled at most 30° from the gap normal, then extension to a
 geometric corner. A feasible angled cap takes priority when it removes a narrow
-strip that a rectangle would carry into the next layer. New join cells and
-cells whose aspect ratio worsens after sliding must have a longest-to-shortest
-edge ratio of at most 10. Unequal edge counts use a local transition. After each join the adapter
+strip that a rectangle would carry into the next layer. For a fixed pair of lips, the adapter ranks fills by the worse of their
+maximum edge ratio and reciprocal minimum scaled Jacobian, then by element
+count. It takes the best fill that can attach to the existing mesh. For the same
+contact, a score above the preferred value of 10 gives priority to the least
+distorted feasible layout. Within the target, the planned geometry takes priority.
+Join cells and cells affected by a slide must stay strictly convex and have
+resolved edges. Unequal edge counts use a local transition. After each join the adapter
 rechecks the geometry and advances the merged front at the originally requested
 size. For sizes `[25, 125, 150]`, a collision at 125 produces a size-25 repair,
 then a size-125 layer, then a size-150 layer. Independent regions keep their

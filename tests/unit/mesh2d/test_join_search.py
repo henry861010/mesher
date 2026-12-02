@@ -45,10 +45,13 @@ class ContactSearchTests(unittest.TestCase):
         patterns = PatternIndex.of([])
         policy = GeometryTolerance(absolute=1.e-6)
 
-        def witnesses(search, sources):
+        def space_for(sources):
             domain = ComplementDomain(None, _rectangle(-4, -4, 40, 8), tuple(range(len(sources))),
                                       [loop.xy for loop in sources])
-            return search.witnesses(sources, GrowthSpace(domain, policy), 2., patterns, 1.5, 0., policy)
+            return GrowthSpace(domain, policy)
+
+        def witnesses(search, sources):
+            return search.witnesses(sources, space_for(sources), 2., patterns, 1.5, 0., policy)
 
         search = _join_search.ContactSearch(dict(recomputed_fronts=0, candidate_pairs=0, candidate_layouts=0))
         search.begin(0)
@@ -58,7 +61,7 @@ class ContactSearchTests(unittest.TestCase):
         slabs = lower, upper, _join_search.BoxIndex(lower, upper)
         outer = Loop(_rectangle(-4., -4., 40., 8.), list(range(16, 20)), [None]*4)
         with patch.object(search, 'footprint', return_value=slabs):
-            exact = search.reachable(None, loops, original, None)
+            exact = search.reachable(None, loops, original, None, space=space_for(loops))
         layouts, _ = search.layouts(Face(outer, loops), loops, exact, None, 1., policy.absolute)
         moved_order = [loops[3], loops[2]]
         with patch.object(_join_search, 'BoxIndex', side_effect=AssertionError('queried an unchanged face')):
@@ -72,7 +75,7 @@ class ContactSearchTests(unittest.TestCase):
             [(lo, hi, t, s, tol) for lo, hi, s, t, tol in original[2, 3]]))
         self.assertTrue(all((s.side.owner, t.side.owner) == (0, 1) for _, _, s, t, _ in split[0, 1]))
         with patch.object(_join_search, 'intersect_sweeps', side_effect=AssertionError('repeated precise overlap')):
-            split_exact = search.reachable(None, moved_order, split, None)
+            split_exact = search.reachable(None, moved_order, split, None, space=space_for(moved_order))
         self.assertEqual([(tuple(p), s.start, t.start, s.owner, t.owner) for p, s, t in split_exact[0, 1]],
                          [(tuple(p), t.start, s.start, 0, 1) for p, s, t in exact[2, 3]])
         with patch.object(_merge_patch, 'candidates', side_effect=AssertionError('repeated layout search')):

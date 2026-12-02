@@ -358,7 +358,7 @@ def _projected_bridges(domain, growth, layer, samples, target_index, wall_count,
 
 
 def build_contact_patch(domain, frozen, growth, sizes, patterns, floor, cap, policy, limit,
-                        *, patch_domain=None, fixed_chains=None):
+                        *, patch_domain=None, fixed_chains=None, row_guides=()):
     """Sample shared fronts once per bridge decision, then assemble one domain mesh."""
     from ._constrained import build_constrained_region
     from .layer._types import QuadLayerError
@@ -373,6 +373,8 @@ def build_contact_patch(domain, frozen, growth, sizes, patterns, floor, cap, pol
     region = np.asarray(target.outer_outline)
     physical = PatternIndex.of(patterns)
     local = physical.regional_lines(region, tol)
+    if len(row_guides):
+        local = [*local, *row_guides]
     required = [*local, *(g for g in growth.constraints if tuple(map(tuple, g)) not in removable)]
     required_index, _ = PatternIndex.region_snapshot(np.asarray(required).reshape(-1, 2, 2), region, tol)
     if floor:
@@ -390,12 +392,13 @@ def build_contact_patch(domain, frozen, growth, sizes, patterns, floor, cap, pol
         def construct(lines):
             return build_constrained_region(
                 target.outer_outline, target.holes, fixed_chains=fixed,
-                pattern_lines=[*lines, *guides, *caps], sizing_patterns=lines,
+                pattern_lines=[*lines, *row_guides, *guides, *caps], physical_pattern_count=len(lines),
+                sizing_patterns=[*lines, *row_guides] if len(row_guides) else lines,
                 element_size=sizes[-1], min_expand_ratio=floor, bridges=selected,
                 size_at=lambda x, y: growth.size_at(x, y, sizes[-1]), max_transition_count=cap,
                 tolerance=policy, max_added_elements=limit)
 
-        points = np.vstack((region, *target.holes, *fixed, *guides, *caps))
+        points = np.vstack((region, *target.holes, *fixed, *row_guides, *guides, *caps))
         return physical.canonical_region(points, tol, max(sizes) * floor, construct)
 
     def try_bridges(selected):

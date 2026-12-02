@@ -6,11 +6,11 @@ import numpy as np
 
 
 SHAPE_EPS = 64 * np.finfo(float).eps
-MAX_JOIN_ASPECT = 10.
+PREFERRED_JOIN_ASPECT = 10.
 
 
-def exceeds_join_aspect(aspect):
-    return aspect > MAX_JOIN_ASPECT * (1 + SHAPE_EPS)
+def above_preferred_aspect(aspect):
+    return aspect > PREFERRED_JOIN_ASPECT * (1 + SHAPE_EPS)
 
 
 def quad_shape(cells, *, min_edge=None, span=None, with_edge_length=False):

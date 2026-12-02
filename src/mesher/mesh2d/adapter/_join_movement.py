@@ -6,7 +6,7 @@ from operator import index
 
 import numpy as np
 
-from ._quality import MAX_JOIN_ASPECT, SHAPE_EPS, exceeds_join_aspect, quad_shape
+from ._quality import SHAPE_EPS, quad_shape
 from .layer._geometry import cross, on_segment
 from .layer._pattern_index import PatternIndex
 from .layer._types import QuadLayerError
@@ -99,7 +99,7 @@ class JoinMovement:
                                          for node in ids]))
 
     def quality_interval(self, run, i):
-        """Intersect travel with the one-node convexity and edge-ratio constraints.
+        """Intersect travel with the one-node convexity and minimum-edge constraints.
 
         For motion along one line, squared edge lengths are quadratics in
         displacement and oriented turns are linear. Intersect their valid
@@ -124,17 +124,12 @@ class JoinMovement:
         length2 = np.sum(v*v, axis=2)
         rate = 2 * np.sum(v*w, axis=2)
         accel = np.sum(w*w, axis=2)
-        limit2 = np.maximum(MAX_JOIN_ASPECT**2, length2.max(axis=1) / length2.min(axis=1))
-        # For every pair of edges enforce limit² * length_j² - length_i² >= 0.
-        def differences(values):
-            return (limit2[:, None, None]*values[:, None, :] - values[:, :, None]).ravel()
         next_v, next_w = np.roll(v, -1, axis=1), np.roll(w, -1, axis=1)
         turn = cross(v, next_v)
         turn_rate = cross(w, next_v) + cross(v, next_w)
-        a = np.r_[differences(accel), accel.ravel(), np.zeros(turn.size)]
-        b = np.r_[differences(rate), rate.ravel(), turn_rate.ravel()]
-        c = np.maximum(0., np.r_[differences(length2),
-                                 (length2 - (self.tol/span[:, None])**2).ravel(),
+        a = np.r_[accel.ravel(), np.zeros(turn.size)]
+        b = np.r_[rate.ravel(), turn_rate.ravel()]
+        c = np.maximum(0., np.r_[(length2 - (self.tol/span[:, None])**2).ravel(),
                                  (turn - SHAPE_EPS).ravel()])
         def reach(b):
             # First root with negative derivative is where a constraint stops holding.
@@ -180,12 +175,10 @@ class JoinMovement:
                 raise QuadLayerError("join exceeds the tangential movement budget",
                                      code="fixed_boundary_conflict", node=i)
         cells = self.mesh.elements[self._adjacent(ids)]
-        old_ar, _ = quad_shape(self.mesh.nodes[cells, :2])
         try:
             self.mesh.nodes[ids, :2] = target
             ar, jac = quad_shape(self.mesh.nodes[cells, :2], min_edge=self.tol)
-            if (not np.all(jac > 0) or not np.all(np.isfinite(ar))
-                    or np.any(exceeds_join_aspect(ar) & (ar > old_ar * (1 + SHAPE_EPS)))):
+            if not np.all(jac > 0) or not np.all(np.isfinite(ar)):
                 raise QuadLayerError("movement would invalidate adjacent Quad4 quality",
                                      code="join_quality", nodes=ids, max_aspect_ratio=float(ar.max()))
             yield costs

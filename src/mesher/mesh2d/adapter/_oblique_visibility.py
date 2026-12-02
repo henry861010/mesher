@@ -24,11 +24,11 @@ def _ray_sources(side, real, proxy):
 def _limit(side, foot, sweep, axis, sign, settings):
     """Restore reach at the true support, including any visible guide-driven restart."""
     size, patterns, ratio, floor, policy, space, cache = settings
-    if not len(patterns):
-        return foot[axis] + sign*full_expand_size(size)
     source = side.start[axis]
     if foot[axis] == source:
         return sweep.bounds[axis + (2 if sign > 0 else 0)]
+    if not len(patterns):
+        return foot[axis] + sign*full_expand_size(size)
     key = side, foot[axis]
     if key not in cache:
         a, b = np.array(side.start, dtype=float), np.array(side.end, dtype=float)
@@ -70,8 +70,9 @@ def _physical_side(point, sweep, pieces, corner, edges, index, tol, slack, setti
             if sweep is None:
                 return None
         for dimension, sign in zip(sweep.expanding_axes, sweep.signs):
-            bound = (sweep.bounds[dimension + (2 if sign > 0 else 0)] if len(patterns)
-                     else foot[dimension] + sign * full_expand_size(size))
+            bound = sweep.bounds[dimension + (2 if sign > 0 else 0)]
+            if not len(patterns) and foot[dimension] != side.end[dimension]:
+                bound = foot[dimension] + sign * full_expand_size(size)
             before = sign*(point[dimension] - foot[dimension]) < -slack[dimension]
             beyond = sign*(point[dimension] - bound) > slack[dimension]
             if before or beyond:
@@ -181,6 +182,19 @@ def physical_witnesses(events, real, proxies, face, size, patterns, ratio, floor
         visible, point_only, shared_tip = [], True, False
         padding = np.zeros(2)
         for lo, hi, s, t, slack in hits:
+            clearance = np.any(hi < lo - slack)
+            reach_slack = slack
+            if clearance:
+                # An unrelated sloping cap can put two ordinary fronts in
+                # this scheduler. Only actual cardinal sweeps certify a gap.
+                if any(not np.array_equal(real[i].xy, proxies[i].xy) for i in pair):
+                    continue
+                axis = int(np.argmax(lo-hi))
+                gap = lo[axis] - hi[axis]
+                lo, hi = lo.copy(), hi.copy()
+                lo[axis] = hi[axis] = hi[axis] + .5*gap
+                reach_slack = slack.copy()
+                reach_slack[axis] += .5*gap
             corners_at = []
             for sweep in (s, t):
                 side = sweep.side
@@ -223,15 +237,18 @@ def physical_witnesses(events, real, proxies, face, size, patterns, ratio, floor
                 if (point_location(p, face.outer.xy, tol) < 0
                         or any(point_location(p, h.xy, tol) == 1 for h in face.holes)):
                     continue
-                a = _physical_side(p, s, sources[s.side], corners_at[0], edges, index, tol, slack, settings)
-                b = _physical_side(p, t, sources[t.side], corners_at[1], edges, index, tol, slack, settings)
+                a = _physical_side(p, s, sources[s.side], corners_at[0], edges, index, tol, reach_slack, settings)
+                b = _physical_side(p, t, sources[t.side], corners_at[1], edges, index, tol, reach_slack, settings)
                 if a is not None and b is not None:
-                    shared_tip |= a[1] and b[1]
+                    shared_tip |= not clearance and a[1] and b[1]
                     if first is None:
-                        visible.append((p, a[0], b[0]))
+                        if not clearance:
+                            visible.append((p, a[0], b[0]))
                         first = p
                         padding = np.maximum(padding, slack)
                     elif np.any(np.abs(p-first) > slack):
+                        if clearance:
+                            visible.append((p, a[0], b[0]))
                         point_only = False
                         break
         if visible:

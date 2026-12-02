@@ -11,7 +11,7 @@ from ...tolerance import GeometryToleranceError, canonicalize_points
 from ..editor import EditorMesh2D
 from ..generators._canonical import canonical_geometry
 from ._constrained import build_constrained_region
-from ._contact import FrontChain, RegionGrowth, Side
+from ._contact import FrontChain, RegionGrowth
 from ._contact_bridge import build_contact_patch
 from ._contact_quality import relax_interior
 from ._remaining_grid import align_remaining_grid
@@ -24,13 +24,14 @@ from ._full_sources import _repair_reservations, _stage_sources
 from ._growth_space import GrowthSpace
 from ._join_band import BandProjection
 from ._join_boundary import JoinBoundary
+from ._join_shapes import layout_order
 from ._join_continuation import cap_row_guides, is_joined_loop, project_face, validate_join_continuation
 from ._lookahead import (forecast_fronts, front_sides,
                          sample_with_reservations, validate_reserved_samples)
-from ._merge_patch import build_join, runs
-from ._join_search import ContactSearch
+from ._merge_patch import build_join
+from ._join_search import ContactSearch, growth_sides
 from ._oblique_visibility import physical_witnesses
-from ._quality import exceeds_join_aspect, quad_shape
+from ._quality import PREFERRED_JOIN_ASPECT, quad_shape
 from ._point_contact import (component_faces, final_sectors, frozen_region, include_previous_sweeps,
                              point_front_records, sector_boxes, split_swept_sectors)
 from .layer._errors import layer_error
@@ -213,7 +214,7 @@ class LocalLayers:
         for i, loop in enumerate(loops):
             if not owners.intersection(members(loop)):
                 continue
-            growth = self.advance_front(domain, loop, i)
+            growth = self.advance_front(domain, loop, i, exact_reach=True)
             # Choose the same represented support for both generated target
             # corners. Frozen source coordinates are never part of this snap.
             for p, group in points.items():
@@ -238,7 +239,7 @@ class LocalLayers:
                                          layer_index=self.index, point=p, boundary_indices=group)
                 self.point_nodes[p] = node
                 aspect, jac = quad_shape(self.mesh.nodes[incident, :2], min_edge=self.policy.absolute)
-                if np.any(exceeds_join_aspect(aspect)) or not np.all(jac > 0):
+                if not np.all(np.isfinite(aspect)) or not np.all(jac > 0):
                     raise QuadLayerError('a cell incident to the point contact violates Quad4 quality',
                                          code='unmeshable_contact', layer_index=self.index, point=p,
                                          boundary_indices=group, max_aspect_ratio=float(aspect.max()))
@@ -260,15 +261,19 @@ class LocalLayers:
     def resolve_point_sectors(self, *, final_fill=False):
         """Fill each vacant corner from the real next band or the final remainder."""
         faces = self.faces()
-        rays = {node: [] for node in self.point_nodes.values()}
-        for outline in self.material_outlines:
-            for i, node in enumerate(outline):
-                if node in rays:
-                    rays[node].append(self.mesh.nodes[[outline[i-1], outline[(i+1) % len(outline)]], :2])
+        junctions = {node: self.point_owners[p] for p, node in self.point_nodes.items()}
         for face in faces:
             domain, loops = face_domain(face, self.group_ids)
-            groups = [(p, set(group)) for p, group in self.point_owners.items()
-                      if sum(np.any(np.all(loop.xy == p, axis=1)) for loop in loops) == 2]
+            # The face uses canonical supports. Bind its sector coordinates to
+            # the welded node IDs before tracing either of the incident rays.
+            rays, point_nodes = defaultdict(list), {}
+            for loop in loops:
+                for i, node in enumerate(loop.ids):
+                    if node in junctions:
+                        point = tuple(loop.xy[i])
+                        point_nodes[point] = node
+                        rays[node].append(loop.xy[[(i-1) % len(loop.xy), (i+1) % len(loop.xy)]])
+            groups = [(p, set(junctions[node])) for p, node in point_nodes.items() if len(rays[node]) == 2]
             while groups:
                 p, owners = groups.pop()
                 points = [p]
@@ -278,16 +283,18 @@ class LocalLayers:
                         groups.remove(item)
                         points.append(item[0])
                         owners.update(item[1])
-                boxes = [box for q in points for box in sector_boxes(rays[self.point_nodes[q]], q)]
+                boxes = [box for q in points for box in sector_boxes(rays[point_nodes[q]], q)]
                 sources = [loop for loop in loops if owners.intersection(members(loop))]
                 if final_fill:
-                    sectors = final_sectors(domain, boxes, self.point_nodes, self.policy)
+                    sectors = final_sectors(domain, boxes, point_nodes, self.policy)
                 else:
                     indices = [i for i, loop in enumerate(loops) if owners.intersection(members(loop))]
                     growth = RegionGrowth(domain, [loops[i].xy for i in indices], indices, self.patterns,
-                                          self.ratio, self.floor, self.policy, point_contacts=set(self.point_nodes))
-                    growth.sides = [Side(tuple(r.points[0]), tuple(r.points[-1]), i)
-                                    for i in indices for r in runs(loops[i])]
+                                          self.ratio, self.floor, self.policy, point_contacts=set(point_nodes))
+                    # Sector boxes and continuation bands share the same logical
+                    # face. Use that frame for both cuts and weld to the real IDs.
+                    growth.sides = [side for i in indices for side in
+                                    growth_sides(loops[i], i, None, self.policy.absolute)]
                     growth.initial_sides = tuple(growth.sides)
                     growth.advance(self.size, local=True)
                     sectors, bands = split_swept_sectors(growth, boxes)
@@ -296,19 +303,20 @@ class LocalLayers:
                     contours, fixed, anchors = frozen_region(sector, [*face.loops, *self.sector_fronts])
                     lines = self.patterns.regional_lines(sector.outer.xy, self.policy.absolute)
                     patch = build_constrained_region(contours[0], contours[1:], fixed_chains=fixed,
-                                                     pattern_lines=lines, element_size=self.size,
-                                                     tolerance=self.policy, max_transition_count=self.cap,
+                                                     pattern_lines=lines, physical_pattern_count=len(lines),
+                                                     element_size=self.size, tolerance=self.policy,
+                                                     max_transition_count=self.cap,
                                                      max_added_elements=1_000_000)
                     aspect, jac = quad_shape(patch.mesh.nodes[patch.mesh.elements, :2],
                                              min_edge=self.policy.absolute)
-                    if np.any(exceeds_join_aspect(aspect)) or not np.all(jac > 0):
+                    if not np.all(np.isfinite(aspect)) or not np.all(jac > 0):
                         raise QuadLayerError('the free corner violates Quad4 quality', code='unmeshable_contact',
                                              boundary_indices=sorted(owners), point=p)
                     start = self.mesh.element_count
                     self.mesh, mapping = attach(self.mesh, patch.mesh, anchors)
                     ids = list(map(int, mapping[patch.outer_outline]))
                     name_edges(self.mesh, ids, sources, self.labels)
-                    self.sector_fronts.append(Loop(self.mesh.nodes[ids, :2], ids,
+                    self.sector_fronts.append(Loop(patch.mesh.nodes[patch.outer_outline, :2], ids,
                                                    [self.labels[key(a, b)] for a, b in pairs(ids)]))
                     if not final_fill:
                         self.charge(sources, start, self.mesh.element_count)
@@ -334,11 +342,12 @@ class LocalLayers:
         space = (GrowthSpace.from_loops(domain, self.policy) if sweep_face is not face
                  else GrowthSpace(domain, self.policy))
         self.search.begin(self.index)
-        events = self.search.witnesses(sweep_loops, space, self.size, self.patterns, self.ratio, self.floor, self.policy)
+        events = self.search.witnesses(sweep_loops, space, self.size, self.patterns, self.ratio, self.floor,
+                                       self.policy, self.mesh.nodes)
         events = {pair: hits for pair, hits in events.items()
                   if self.group_ids[members(loops[pair[0]])[0]] != self.group_ids[members(loops[pair[1]])[0]]}
         if sweep_face is face:
-            events = self.search.reachable(domain, loops, events, self.advance_front)
+            events = self.search.reachable(domain, loops, events, self.advance_front, space=space)
         else:
             events, self.search.points = physical_witnesses(events, loops, sweep_loops, face, self.size,
                                                             self.patterns, self.ratio, self.floor, self.policy, space)
@@ -352,7 +361,19 @@ class LocalLayers:
                                                bands=bands)
         topology = JoinBoundary(self.material_outlines) if layouts else None
         prefix = tuple(trial[0] for trial in self.layer_trials)
+        best = None
+        selected_pair = None
         for layout in layouts:
+            # Independent collisions retain their scheduling order. Compare all
+            # feasible alternatives for the pair we are about to connect.
+            pair = tuple(sorted(layout.sources))
+            if selected_pair is not None and pair != selected_pair:
+                continue
+            geometry_rank = layout_order(layout)[:-1]
+            # Layouts are already sorted by geometry. Once the quality target
+            # is met, only equivalent geometries can improve this choice.
+            if best is not None and best[0][0] == 0 and geometry_rank > best[0][1]:
+                break
             branch = prefix + (layout.perimeter,)
             if branch in self.rejected_continuations:
                 failures.append(self.rejected_continuations[branch])
@@ -364,6 +385,8 @@ class LocalLayers:
 
             def preflight(attachment, perimeter, lip_edges, free):
                 nonlocal outlines, faces
+                new_labels.clear()
+                angled.clear()
                 outlines = topology.splice(perimeter, lip_edges)
                 coordinates = attachment.xy(free)
                 new_labels.update(zip(free, label_points(coordinates.mean(axis=1), sources)))
@@ -398,6 +421,16 @@ class LocalLayers:
                 failures.append(dict(code=err.code, message=str(err), source_groups=[members(s) for s in sources],
                                      footprint=layout.perimeter, context=err.context))
                 continue
+            score = max(info['max_aspect_ratio'], 1 / info['min_scaled_jacobian'])
+            # Prefer the planned cap shape and limited node motion within the
+            # quality target. Above it, minimize the worst distortion first.
+            rank = (max(0., score - PREFERRED_JOIN_ASPECT), geometry_rank, score)
+            if best is None or rank < best[0]:
+                selected_pair = pair
+                best = (rank, layout, joined, edges, info, outlines, faces, new_labels, angled, costs)
+        if best is not None:
+            _, layout, joined, edges, info, outlines, faces, new_labels, angled, costs = best
+            sources = [loops[i] for i in layout.sources]
             self.mesh = joined
             self.material_outlines = outlines
             self.labels.update(new_labels)
@@ -621,45 +654,54 @@ class LocalLayers:
                 "dense_mapping_angle", "dense_min_gap_ratio")
         return {k: self.options[k] for k in keys}
 
-    def advance_front(self, domain, source, index):
+    def advance_front(self, domain, source, index, *, planned=None, exact_reach=False):
         growth = RegionGrowth(domain, [source.xy], [index], self.patterns, self.ratio, self.floor, self.policy,
                               dense_size=self.options['small_element_size'], dense_count=self.options['small_element_group_count'])
         owners = set(members(source))
         previous = [stored[0] for group, stored in self.point_bands.items() if group <= owners]
         active = source
         if previous:
+            # Sector edges already charged to the previous point contact are
+            # removed from this growth and have to be planned on the cut chain.
+            planned = None
             sector_edges = {key(a, b) for loop in self.sector_fronts for a, b in pairs(loop.ids)}
             active = Loop(source.xy, source.ids, [None if a is not None and b is not None and key(a, b) in sector_edges else owner
                                                   for (a, b), owner in zip(pairs(source.ids), source.owners)])
-        growth.sides = [Side(tuple(r.points[0]), tuple(r.points[-1]), index) for r in runs(active)]
+        growth.sides = growth_sides(active, index, self.mesh.nodes, self.policy.absolute)
         growth.initial_sides = tuple(growth.sides)
-        growth.advance(self.size, local=True)
+        growth.advance(self.size, local=True, planned=planned, exact_reach=exact_reach)
         if previous:
             include_previous_sweeps(growth, previous, index, self.size)
         return growth
 
-    def clipped_patch(self, job, band, physical, stations, frozen, reservations):
+    def clipped_patch(self, job, band, physical, stations, frozen, reservations, row_guides=()):
         coordinates = np.asarray(list(stations | set(reservations))).reshape(-1, 2)
         loops = [anchored_loop(loop.xy, coordinates) for loop in band.loops]
         fixed = [np.array([a, b]) for points in loops for a, b in pairs(list(map(tuple, points)))
                  if key(a, b) in frozen]
+        if job.reason == 'point_contact':
+            # A single-vertex fixed chain restores the physical tip after patch
+            # canonicalization without imposing any samples on its incident edges.
+            tips = self.pending_points.keys() & {tuple(p) for loop in loops for p in loop}
+            fixed.extend(np.asarray([tip]) for tip in sorted(tips))
         target = ComplementDomain(None, loops[0], (), loops[1:])
         try:
             patch, bridges, runs_ = build_contact_patch(
                 job.domain, [], job.growth, [self.size], physical, self.floor, self.cap, self.policy,
-                1_000_000, patch_domain=target, fixed_chains=fixed)
+                1_000_000, patch_domain=target, fixed_chains=fixed, row_guides=row_guides)
         except QuadLayerError as err:
             if err.code not in {'fixed_boundary_conflict', 'line_constraints_infeasible',
                                 'unsupported_boundary_parity', 'unmeshable_section_layout'}:
                 raise
             # A temporary interior bisector can end inside a frozen edge.
+            lines = physical.regional_lines(target.outer_outline, self.policy.absolute)
             patch = build_constrained_region(
                 target.outer_outline, target.holes, fixed_chains=fixed,
-                pattern_lines=physical.regional_lines(target.outer_outline, self.policy.absolute),
+                pattern_lines=[*lines, *row_guides], physical_pattern_count=len(lines),
                 element_size=self.size, tolerance=self.policy, max_transition_count=self.cap,
                 max_added_elements=1_000_000)
             bridges, runs_ = [], []
-        guides = [*physical.regional_lines(band.outer.xy, self.policy.absolute),
+        guides = [*physical.regional_lines(band.outer.xy, self.policy.absolute), *row_guides,
                   *(cap for bridge in bridges for cap in bridge.caps),
                   *(run["target_segment"] for _, _, run in runs_)]
         relax_interior(patch.mesh, guides, self.policy.absolute)
@@ -674,11 +716,13 @@ class LocalLayers:
     def build_clipped(self, job, interfaces=None):
         domain, loops, index, source = job.domain, job.loops, job.index, job.source
         growth = job.growth
-        bounds = np.array([[axis[0] for axis in growth.axes], [axis[-1] for axis in growth.axes]])
+        if job.reason.startswith("point_contact") and job.bands:
+            bounds = np.vstack([band.outer.xy for band in job.bands])
+        else:
+            bounds = np.array([[axis[0] for axis in growth.axes], [axis[-1] for axis in growth.axes]])
         nearby = self.patterns.regional_lines(bounds, self.policy.absolute)
         physical = PatternIndex([line for _, line in _patch_patterns(self.mesh, nearby, self.policy.absolute)])
         row_guides = cap_row_guides(source, self.layer_trials, self.expand_size)
-        construction = PatternIndex([*physical.lines, *row_guides]) if row_guides else physical
         source_nodes = {tuple(p): i for loop in loops for p, i in zip(loop.xy, loop.ids) if i is not None}
         source_edges = {key(tuple(p), tuple(q)) for loop in loops for p, q in fixed_segments(loop)}
         stations = source_nodes.keys() | set(map(tuple, self.outer))
@@ -690,7 +734,7 @@ class LocalLayers:
             frozen = source_edges if interfaces is None else source_edges | interfaces.edges
             def sample(reservations):
                 try:
-                    return self.clipped_patch(job, band, construction, points, frozen, reservations)
+                    return self.clipped_patch(job, band, physical, points, frozen, reservations, row_guides)
                 except QuadLayerError as error:
                     if not row_guides or error.code in {"element_limit_exceeded", "numeric_range_exceeded"}:
                         raise
@@ -911,7 +955,8 @@ class LocalLayers:
             if fixed:
                 parities = [len(job.source.ids) % 2 if job is not None else None for job in matched]
                 grid = build_constrained_region(contours[0], contours[1:], fixed_chains=fixed, pattern_lines=lines,
-                                                element_size=self.size, tolerance=self.policy,
+                                                physical_pattern_count=len(lines), element_size=self.size,
+                                                tolerance=self.policy,
                                                 max_transition_count=self.cap, max_added_elements=1_000_000,
                                                 boundary_parities=parities)
             else:

@@ -472,7 +472,8 @@ def build_constrained_region(outer, holes=(), *, fixed_chains=(), pattern_lines=
     size = float(element_size)
     originals = [loop[:-1] if np.array_equal(loop[0], loop[-1]) else loop
                  for loop in (outer, *holes)]
-    outer, holes, patterns = canonical_geometry(outer, holes, patterns, policy)
+    outer, holes, patterns = canonical_geometry(outer, holes, patterns, policy,
+                                               fixed_pattern_count=physical_pattern_count)
     if sizing_patterns is None:
         sizing = patterns
     else:
@@ -521,6 +522,15 @@ def build_constrained_region(outer, holes=(), *, fixed_chains=(), pattern_lines=
         _fail(str(error), getattr(error, "code", "unsupported_pattern_layout"))
     xy, loops, inserts = _boundary_anchors(raw, (outer, *holes))
     fixed_edges, remove = _fixed_boundaries(xy, loops, fixed, tol)
+    # A projected subdivision can land just beside an actual boundary sample.
+    # Drop only the surplus cut on that same straight side. _partition checks
+    # its incident guides before removing it from either neighboring face.
+    if inserts:
+        required = {tuple(p) for boundary in (outer, *holes) for p in boundary}
+        for (a, b), middle in inserts.items():
+            for candidate, anchor in ((a, middle[0]), (b, middle[-1])):
+                if tuple(xy[candidate]) not in required and np.max(abs(xy[candidate]-xy[anchor])) <= tol:
+                    remove.add(candidate)
     borders, interiors, expected = (), (), set()
     if bridges:
         xy, borders, interiors, expected = _bridge_edges(raw, xy, bridges, tol, inserts, remove, fixed_edges)

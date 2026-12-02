@@ -37,6 +37,27 @@ class SlopingReachTests(unittest.TestCase):
         self.assertIn((0, 1), hits, 'the projection must overestimate reach in this fixture')
         return physical_witnesses(hits, actual, projected, face, 2., patterns, 1.5, 0., policy, space)
 
+    def test_remote_sloping_cap_allows_a_visible_cardinal_clearance(self):
+        def loop(points, owner, start):
+            return Loop(np.asarray(points), list(range(start, start+4)), [owner]*4)
+
+        remote = loop([(10., 0.), (10., 2.), (14., 3.), (14., 0.)], 2, 8)
+        face = Face(loop(_rectangle(-6, -6, 20, 14), None, 12), [
+            loop(_rectangle(0, 0, 2, 2)[::-1], 0, 0),
+            loop(_rectangle(0, 4, 2, 6)[::-1], 1, 4), remote])
+        policy = GeometryTolerance(.001)
+        proxy = project_face(face, {frozenset(remote.ids)}, policy.absolute, envelope=True)
+        domain, actual = face_domain(face, [0, 1, 2])
+        _, projected = face_domain(proxy, [0, 1, 2])
+        space = GrowthSpace.from_loops(domain, policy)
+        patterns = PatternIndex.of([])
+        search = ContactSearch({'recomputed_fronts': 0})
+        hits = search.witnesses(projected, space, 1.9995, patterns, 1.5, 0., policy)
+        contacts, points = physical_witnesses(hits, actual, projected, face, 1.9995, patterns,
+                                              1.5, 0., policy, space)
+        self.assertEqual(set(contacts), {(0, 1)})
+        self.assertFalse(points)
+
     def test_real_corner_rechecks_both_supports_for_a_shared_guide_tip(self):
         guides = [[[-1.25, 3.25], [-1.25, 7.]], [[-1.25, 3.25], [-5., 3.25]]]
         reached, tips = self.contacts(4.25, left=-2.75, right=-2.25, lines=guides)

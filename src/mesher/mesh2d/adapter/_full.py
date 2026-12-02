@@ -37,8 +37,9 @@ from .layer._mesher import _generate_layer_adaptive_mesh, _prepare_plan, _world_
 from .layer._limits import check_element_limit
 from .layer._packed_boxes import PackedBoxes
 from .layer._pattern_index import PatternIndex, record_work
-from .layer._patterns import AxisPattern
-from .layer._validation import _check_attachment_fans, _check_edge_geometry, _check_overlaps, _check_patterns
+from .layer._patterns import AxisPattern, cells_covered
+from .layer._types import UnmeshableDirectQuadLayout
+from .layer._validation import _check_attachment_fans, _check_edge_geometry, _check_overlaps
 
 
 @dataclass(frozen=True)
@@ -157,6 +158,31 @@ def _assemble(working, final_outlines, regions):
     return Mesh2D(np.vstack(nodes), np.vstack(elements)), outer_ids
 
 
+def _validate_pattern_edges(mesh, keys, patterns, origin, scale, cell_index, edge_index):
+    """Use the existing spatial indexes, but compare supports in physical coordinates."""
+    lines = np.asarray(patterns)
+    bounds = (lines - origin) / scale
+    lower, upper = bounds.min(axis=1), bounds.max(axis=1)
+    xy = mesh.nodes[:, :2]
+    for i, (line, cells, edges) in enumerate(zip(lines, cell_index.query_many(lower, upper),
+                                                 edge_index.query_many(lower, upper))):
+        if not len(cells):
+            continue
+        # Measuring after global normalization can lose a small displacement
+        # when a distant wall makes the scale or translation very large.
+        local_cells = xy[mesh.elements[cells]] - line[0]
+        local_edges = xy[keys[edges]] - line[0]
+        pattern = AxisPattern.from_points(line - line[0])
+        normal = 1 - pattern.axis
+        # Restoring a generated support near zero can cancel two cell-scale
+        # numbers. Bound that roundoff per axis using only incident cells.
+        magnitude = np.maximum(np.max(abs(line), axis=0), np.max(abs(local_cells), axis=(0, 1)))
+        precision = 4 * np.spacing(magnitude)
+        if not cells_covered(pattern, local_cells, local_edges, precision[pattern.axis],
+                             support_tol=precision[normal]):
+            raise UnmeshableDirectQuadLayout("a finite pattern cuts through a mesh element", pattern_index=i)
+
+
 def _validate_complete(mesh, source_nodes, source_elements, outer, outer_ids, *, patterns=(), tolerance=None,
                        moved_nodes=None):
     """Validate the assembled topology and geometry before the sole caller commit."""
@@ -225,10 +251,7 @@ def _validate_complete(mesh, source_nodes, source_elements, outer, outer_ids, *,
                          allow_axis_continuations=True)
     _check_overlaps(cells, np.empty((0, 4, 2)), cell_index, empty_index, tol)
     if len(patterns):
-        records = [AxisPattern.from_points((line - outer[0]) / scale) for line in patterns]
-        _check_patterns(records, cells, np.empty((0, 4, 2)), cell_index, empty_index,
-                        edge_points, np.empty((0, 2, 2)), edge_index, empty_index,
-                        tolerance.normalized(scale))
+        _validate_pattern_edges(mesh, keys, patterns, outer[0], scale, cell_index, edge_index)
 
 
 def _build_prepared_layer(working, outline, source, size, *, line_cache=None, **options):
@@ -330,7 +353,10 @@ def generate_full_adaptive_mesh(
     its one-million-element budget; this API does not impose a cumulative limit.
     ``tolerance`` is a GeometryTolerance policy or positive absolute distance,
     defaulting to 1e-3. All generated fronts and global constraints share one
-    canonical support identity within this distance. Ambiguous merges and
+    canonical support identity within this distance. Opposed visible sweeps with
+    positive tangential overlap may close a normal clearance up to this tolerance.
+    A point-only contact preserves its physical corner and shares one node.
+    Accepted pattern supports are retained through final assembly. Ambiguous merges and
     collapsed required edges fail. A free straight source subdivision may slide
     for a join by a cumulative distance of at most 10% of its shorter adjacent
     interval at first evaluation. Supply original mesh indices in

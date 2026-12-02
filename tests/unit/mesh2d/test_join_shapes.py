@@ -191,18 +191,22 @@ class ShapeTests(unittest.TestCase):
         crossing = np.array([[.05, 6.], [.15, 6.]])
         self.assertIsNone(finite_guide_strip(layout, [b, crossing], 1, 1e-6, 20, 1000))
 
-    def test_quality_limit_applies_to_a_forced_thin_rectangle(self):
-        for width, allowed in ((.1, True), (.099, False)):
+    def test_forced_thin_rectangle_retains_its_best_valid_fill(self):
+        for width in (.1, .099):
             mesh, runs = sampled_pair([0, 1, 2], [0, 1, 2], width)
-            q = layouts(runs)[0]
-            args = mesh, q, PatternIndex.of([]), None, 1., GeometryTolerance(1e-6), 20
-            if allowed:
-                _, _, info = build_join(*args)
-                self.assertAlmostEqual(info['max_aspect_ratio'], 10)
-            else:
-                with self.assertRaises(QuadLayerError) as caught:
-                    build_join(*args)
-                self.assertTrue(any(r['code'] == 'contact_quality' for r in caught.exception.context['reasons']))
+            _, _, info = build_join(mesh, layouts(runs)[0], PatternIndex.of([]), None, 1.,
+                                    GeometryTolerance(1e-6), 20)
+            self.assertAlmostEqual(info['max_aspect_ratio'], 1. / width)
+            self.assertAlmostEqual(info['min_scaled_jacobian'], 1.)
+
+    def test_lower_distortion_fill_wins_when_both_exceed_ten(self):
+        mesh, runs = sampled_pair([0, .04, 1, 2], [0, .03, 1, 2], 1.)
+        _, _, info = build_join(mesh, layouts(runs)[0], PatternIndex.of([]), None, 1.,
+                                GeometryTolerance(1e-6), 20)
+        # The ordinary fill has a worst edge ratio of 22.24. The strip
+        # fill uses the same fixed nodes and cuts it to 11.112.
+        self.assertLessEqual(info['max_aspect_ratio'], 11.112)
+        self.assertGreater(info['min_scaled_jacobian'], 0.)
 
 
 class FullJoinShapeTests(unittest.TestCase):
@@ -318,20 +322,17 @@ class FullJoinShapeTests(unittest.TestCase):
                     self.assertIn(patch['shape'], ('rectangle', 'slid_rectangle', 'oblique'))
                     self.assertTrue(np.all(np.abs(upper - expected_extent) <= .3))
 
-    def test_hard_quality_failure_rolls_back_an_independent_valid_join(self):
+    def test_independent_joins_include_the_best_valid_thin_fill(self):
         from mesher.mesh2d.editor import EditorMesh2D
 
         good, _ = sampled_pair([0, 1, 2, 3, 4], [1.04, 2, 3], .9)
-        bad, _ = sampled_pair([0, 1, 2], [0, 1, 2], .05, origin=(13., 0.))
-        mesh = EditorMesh2D.merge(good, bad)
-        before, elements = mesh.nodes.copy(), mesh.elements.copy()
-        with self.assertRaises(QuadLayerError) as caught:
-            generate_full_adaptive_mesh(mesh, [.85, .85], outer_outline=[(-5,-5), (19,-5), (19,10), (-5,10)],
-                                        tolerance=1e-6)
-        self.assertEqual(caught.exception.code, 'unmeshable_contact')
-        self.assertTrue(caught.exception.context['candidates'])
-        np.testing.assert_array_equal(mesh.nodes, before)
-        np.testing.assert_array_equal(mesh.elements, elements)
+        thin, _ = sampled_pair([0, 1, 2], [0, 1, 2], .05, origin=(13., 0.))
+        mesh = EditorMesh2D.merge(good, thin)
+        result = generate_full_adaptive_mesh(mesh, [.85, .85], outer_outline=[(-5,-5), (19,-5), (19,10), (-5,10)],
+                                             tolerance=1e-6)
+        joins = [e for e in result.diagnostics['contact_events'] if e['kind'] == 'region_merge']
+        self.assertEqual(len(joins), 2)
+        self.assertAlmostEqual(max(e['max_aspect_ratio'] for e in joins), 20.)
 
     def test_rotated_reflected_reindexed_and_scaled_oblique_contact(self):
         for scale, flip, swap in ((1., False, False), (3., True, False), (.5, True, True)):

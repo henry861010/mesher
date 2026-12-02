@@ -6,7 +6,7 @@ import numpy as np
 from ._free_faces import Face, Loop, key, pairs
 from ._full_geometry import ComplementDomain
 from ._growth_space import GrowthSpace
-from ._quality import exceeds_join_aspect, quad_shape
+from ._quality import above_preferred_aspect, quad_shape
 from .layer._types import QuadLayerError
 
 
@@ -96,7 +96,7 @@ def cap_row_guides(source, trials, size):
             j = (j + 1) % len(xy)
         lengths = np.abs(delta[indexes, axis])
         pitch = np.median(lengths)
-        if not exceeds_join_aspect(np.hypot(size, pitch) / lengths.min()):
+        if not above_preferred_aspect(np.hypot(size, pitch) / lengths.min()):
             continue
         guide = xy[[i,j]].copy()
         guide[:,1-axis] += (1 if axis == 0 else -1) * direction * min(pitch, size / 2.)
@@ -137,7 +137,7 @@ def validate_join_continuation(local, faces, outline_sets, sloping):
                 guide[:,normal] += sign * depth
                 cell = np.asarray([[*source, *guide[::-1]]])
                 aspect, jacobian = quad_shape(cell, min_edge=tol)
-                if jacobian[0] <= 0 or exceeds_join_aspect(aspect[0]):
-                    raise QuadLayerError("oblique join cannot form a convex adjacent row within aspect ratio 10",
+                if not jacobian[0] > 0 or not np.isfinite(aspect[0]):
+                    raise QuadLayerError("oblique join cannot form a valid convex adjacent row",
                                          code="unmeshable_contact", stage="join_continuation",
                                          aspect_ratio=float(aspect[0]), point=source[0].tolist())

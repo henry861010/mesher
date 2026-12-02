@@ -160,9 +160,9 @@ def covered_intervals(pattern, edges, tol):
 _CLIP_SAFE = np.sqrt(np.finfo(float).max) / 16
 
 
-def cells_covered(pattern, cells, edges, tol):
+def cells_covered(pattern, cells, edges, tol, *, support_tol=None):
     """Prove coverage from axial projections, clipping only ambiguous cells."""
-    covering = covered_intervals(pattern, edges, tol)
+    covering = covered_intervals(pattern, edges, tol if support_tol is None else support_tol)
     if not len(cells):
         return True
     if (np.max(np.abs(cells)) < _CLIP_SAFE and

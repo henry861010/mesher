@@ -49,15 +49,14 @@ class JoinMovementTests(unittest.TestCase):
             with ledger.trial({3: (1., 1.021)}):
                 self.fail("spent path budget")
 
-    def test_adjacent_quad_limit_and_geometric_anchors(self):
+    def test_valid_thin_adjacent_quads_and_geometric_anchors(self):
         nodes = self.nodes.copy()
         nodes[:, 0] *= .1
         mesh, ledger = self.ledger(nodes)
         run = self.front(mesh)
-        np.testing.assert_allclose(ledger.quality_interval(run, 1), [1., 1.])
-        with self.assertRaises(QuadLayerError):
-            with ledger.trial({3: (.1, 1.05)}):
-                self.fail("changed Quad4 has aspect ratio above ten")
+        np.testing.assert_allclose(ledger.quality_interval(run, 1), [.9, 1.1])
+        with ledger.trial({3: (.1, 1.05)}):
+            self.assertAlmostEqual(mesh.nodes[3, 1], 1.05)
         np.testing.assert_array_equal(mesh.nodes[:, :2], nodes)
         for patterns, locked in (([[(.5, 1.), (1.5, 1.)]], ()),
                                  ([[(1., 1.), (1., 1.6)]], ()), ((), (3,))):

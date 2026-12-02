@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 from itertools import groupby
+from typing import NamedTuple
 
 import numpy as np
 
@@ -33,6 +34,10 @@ class Side:
     start: tuple
     end: tuple
     owner: int
+    # A canonical face edge can lie on a nearby guide. Advance from the
+    # physical support used by the layer planner, while retaining the face
+    # coordinates for visibility partitions, miter connectivity and welding.
+    source_support: float | None = None
 
     @property
     def axis(self):
@@ -43,6 +48,13 @@ class Side:
         axis = self.axis
         forward = 1 if self.end[axis] > self.start[axis] else -1
         return forward if axis == 0 else -forward
+
+    def planning_segment(self):
+        if self.source_support is None:
+            return self.start, self.end
+        segment = np.array((self.start, self.end), dtype=float)
+        segment[:, 1 - self.axis] = self.source_support
+        return segment
 
 
 @dataclass(frozen=True)
@@ -71,6 +83,11 @@ class Sweep:
                         normal - self.side.start[1-axis])
 
 
+class SweepPlan(NamedTuple):
+    sweeps: list[Sweep]
+    guide_offsets: list[list[float]]
+
+
 def sweep_roundoff(bounds, size):
     """Per-axis rounding of independently restored targets on each local sweep."""
     return 4 * np.spacing(np.maximum(np.maximum(np.abs(bounds[:, :2]), np.abs(bounds[:, 2:])), size))
@@ -92,7 +109,7 @@ def _visible_sides(sides, space, patterns, occupied, reach, skip):
     pieces, visible_ids = [], []
     for side in sides:
         axis = side.axis
-        spans = space.intervals(side.start, side.end, side.normal, patterns, occupied,
+        spans = space.intervals(*side.planning_segment(), side.normal, patterns, occupied,
                                 reach=reach, skip=skip, preserve_partitions=True)
         forward = side.start[axis] < side.end[axis]
         if not forward:
@@ -102,7 +119,7 @@ def _visible_sides(sides, space, patterns, occupied, reach, skip):
             a, b = list(side.start), list(side.end)
             a[axis] = runs[0].lo if forward else runs[0].hi
             b[axis] = runs[-1].hi if forward else runs[-1].lo
-            pieces.append(Side(tuple(a), tuple(b), side.owner))
+            pieces.append(Side(tuple(a), tuple(b), side.owner, side.source_support))
             visible_ids.append(ids)
     return pieces, visible_ids
 
@@ -111,8 +128,8 @@ def _advance(sides, size, patterns, ratio, floor, policy, space, occupied):
     expand_size = full_expand_size(size)
     sides, visible_ids = _visible_sides(sides, space, patterns, occupied, expand_size * ratio, size * floor)
     if not sides:
-        return [], []
-    chains = np.asarray([(s.start, s.end) for s in sides])
+        return SweepPlan([], [])
+    chains = np.asarray([s.planning_segment() for s in sides], dtype=float)
     origin = chains[0, 0]
     scale = max(size, float(np.max(np.ptp(chains.reshape(-1, 2), axis=0))))
     directions = np.sign(chains[:, 1] - chains[:, 0])
@@ -133,12 +150,12 @@ def _advance(sides, size, patterns, ratio, floor, policy, space, occupied):
         if j is not None and cross(directions[i], directions[j]) < 0:
             corners.append((i, j))
     _expansion_distances(data, corners)
-    shifts = normals * np.asarray(data["expansion"])[:, None] * scale
+    targets = chains[:, 1] + normals * np.asarray(data["expansion"])[:, None] * scale
     last_guides = np.asarray([b[-1] if b else 0. for b in data["narrow_bands"]])
     anchors = chains[:, 0] + normals * last_guides[:, None] * scale
     sweeps = []
     for i, side in enumerate(sides):
-        start, end = chains[i, 0], chains[i, 1] + shifts[i]
+        start, end = side.start, targets[i]
         lo, hi = np.minimum(start, end), np.maximum(start, end)
         sweeps.append(Sweep(side, (*lo, *hi), tuple(anchors[i]), (1 - side.axis,), (side.normal,),
                             data["snapped"][i]))
@@ -146,15 +163,18 @@ def _advance(sides, size, patterns, ratio, floor, policy, space, occupied):
     # has no successor and cannot extend through the wall or a sealed seam.
     for i, j in corners:
         side = sides[i]
-        corner = chains[i, 1]
-        end = corner + shifts[i] + shifts[j]
-        lo, hi = np.minimum(corner, end), np.maximum(corner, end)
+        corner = side.end
         axes = (1 - side.axis, 1 - sides[j].axis)
-        anchor = corner.copy()
+        end, anchor = np.empty(2), np.empty(2)
         for axis, edge in zip(axes, (i, j)):
+            end[axis] = targets[edge, axis]
             anchor[axis] = anchors[edge, axis]
+        lo, hi = np.minimum(corner, end), np.maximum(corner, end)
         sweeps.append(Sweep(side, (*lo, *hi), tuple(anchor), axes, (side.normal, sides[j].normal)))
-    return sweeps, [[gap * scale for gap in bands] for bands in data["narrow_bands"]]
+    # Width diagnostics and sizing measure retained guides from the face edge.
+    corrections = ((chains[:, 0] - [side.start for side in sides]) * normals).sum(axis=1)
+    return SweepPlan(sweeps, [[gap * scale + correction for gap in bands]
+                              for bands, correction in zip(data["narrow_bands"], corrections)])
 
 
 def _merge_sides(sides):
@@ -296,16 +316,18 @@ class RegionGrowth:
         self.constraints = []
         self.axes = self.sizes = None
 
-    def advance(self, size, *, local=False):
+    def advance(self, size, *, local=False, planned=None, exact_reach=False):
         occupied = None if self.axes is None else (self.axes, self.sizes)
-        sweeps, guides = _advance(self.sides, size, self.patterns, self.ratio, self.floor, self.policy,
-                                  self.space, occupied)
+        if planned is None:
+            planned = _advance(self.sides, size, self.patterns, self.ratio, self.floor, self.policy,
+                               self.space, occupied)
+        sweeps, guides = planned
         if not sweeps:
             self.history.append([])
             self.seams_history.append([])
             self.widths.append({})
             return
-        axes = self._overlay_axes(sweeps, local=local)
+        axes = self._overlay_axes(sweeps, local=local, exact_reach=exact_reach)
         mid = [a[:-1] + np.diff(a) * .5 for a in axes]
         shape = tuple(map(len, mid))
         sizes = np.zeros(shape)
@@ -332,7 +354,7 @@ class RegionGrowth:
         self.history.append(self.sides)
         self.axes, self.sizes = axes, sizes
 
-    def _overlay_axes(self, sweeps, *, local=False):
+    def _overlay_axes(self, sweeps, *, local=False, exact_reach=False):
         values = [set() for _ in range(2)] if self.axes is None else [set(axis) for axis in self.axes]
         for sweep in sweeps:
             for axis in (0, 1):
@@ -366,8 +388,11 @@ class RegionGrowth:
                 stop = np.searchsorted(levels, max(coordinates), side="right") + 1
                 fixed = set(levels[start:stop])
             lower, upper = min(fixed), max(fixed)
-            axes.append(_axis_values((v for v in coordinates if lower <= v <= upper),
-                                     fixed, self.policy.absolute))
+            # For a reachability query, a distant obstacle's ordinate may be
+            # within tolerance of the target without clipping the actual sweep.
+            # Keep both cuts so that only occupied slabs can truncate its reach.
+            tol = 0. if exact_reach else self.policy.absolute
+            axes.append(_axis_values((v for v in coordinates if lower <= v <= upper), fixed, tol))
         return axes
 
     def _measure_widths(self, axes, midpoints, sweeps, guides, winners, sizes, nominal):

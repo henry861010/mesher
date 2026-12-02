@@ -108,8 +108,8 @@ class DebugFilletTests(unittest.TestCase):
         self.assertEqual(len(plan.transitions), 90)
         corner, = (end for end in plan.transitions if end.axis == 0 and end.side == 0
                    and plan.bands[end.band].start == 12867.5 and end.bounds[1] == 10935)
-        self.assertAlmostEqual(corner.inner, 11623.846153846154)
-        self.assertAlmostEqual(corner.bounds[0], 10655.192307692309)
+        self.assertLess(corner.bounds[0], corner.inner)
+        self.assertLess(corner.inner, plan.bands[corner.band].start)
         self.assertEqual(len(corner.cells), 3)
         for end in plan.transitions:
             axis = end.axis

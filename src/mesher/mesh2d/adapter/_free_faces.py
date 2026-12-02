@@ -117,6 +117,7 @@ def faces_from_outlines(outlines, loops, outer, labels, patterns, policy, obliqu
         wall = wall[::-1]
     unknown = object()
     nodes, edges, turns = {}, {}, defaultdict(dict)
+    junctions = set(point_contacts.values()) if point_contacts else set()
     for ids, xy in zip(outlines, loops):
         for i, p in zip(ids, xy):
             if nodes.setdefault(tuple(p), int(i)) != i:
@@ -126,7 +127,7 @@ def faces_from_outlines(outlines, loops, outer, labels, patterns, policy, obliqu
             edges[a, b] = labels.get(key(i, j), unknown)
         if point_contacts:
             for index, p in enumerate(map(tuple, xy)):
-                if p in point_contacts:
+                if ids[index] in junctions:
                     turns[p][tuple(xy[index-1])] = tuple(xy[(index+1) % len(xy)])
     points = np.array(list(nodes))
     for a, b in pairs(list(map(tuple, wall))):

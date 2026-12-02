@@ -136,7 +136,7 @@ class FullMinExpandRatioTests(unittest.TestCase):
                 expected = {(x,y) for x in range(4,11) for y in range(5)}
                 self.assertEqual(set(map(tuple,patch.reshape(-1,2))), expected)
 
-    def test_far_seed_guides_preserve_feasible_rows_and_reject_forced_thin_cells(self):
+    def test_far_seed_guides_preserve_feasible_rows_including_forced_thin_cells(self):
         outer = _rectangle(-10., -10., 34., 24.)
         for gap, length in product((1., .02), (None, 2., 3.)):
             with self.subTest(gap=gap, length=length):
@@ -147,17 +147,6 @@ class FullMinExpandRatioTests(unittest.TestCase):
                 mesh = EditorMesh2D.merge(left, right)
                 nodes, cells = mesh.nodes.copy(), mesh.elements.copy()
                 patterns = [] if length is None else [[(x + 1., 1.), (x + 1. + length, 1.)]]
-                if gap == .02:
-                    with self.assertRaises(QuadLayerError) as error:
-                        generate_full_adaptive_mesh(mesh, [4.], outer_outline=outer, pattern_lines=patterns,
-                                                    expand_ratio=1.5, min_expand_ratio=.5, tolerance=.001)
-                    self.assertEqual(error.exception.code, "unmeshable_contact")
-                    reasons = [r for attempt in error.exception.context["candidates"]
-                               for r in attempt.get("context", {}).get("reasons", []) if isinstance(r, dict)]
-                    self.assertTrue(any(r.get("max_aspect_ratio", 0.) > 10 for r in reasons))
-                    np.testing.assert_array_equal(mesh.nodes, nodes)
-                    np.testing.assert_array_equal(mesh.elements, cells)
-                    continue
                 result = generate_full_adaptive_mesh(mesh, [4.], outer_outline=outer, pattern_lines=patterns,
                                                      expand_ratio=1.5, min_expand_ratio=.5, tolerance=.001)
                 self.assert_complete(result, outer, nodes, cells)

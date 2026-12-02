@@ -5,7 +5,7 @@ import numpy as np
 
 from ..model import Mesh2D
 from ._constrained import ConstrainedRegion
-from ._quality import MAX_JOIN_ASPECT
+from ._quality import PREFERRED_JOIN_ASPECT
 from .layer._limits import check_element_limit
 
 
@@ -71,9 +71,9 @@ def finite_guide_strip(layout, lines, axis, tol, cap, limit):
                 upper_cut += interior
             pitch = max(np.diff(stations[i:j+1]))
             # Leave room for rounding the new world coordinate back onto
-            # a translated support at the inclusive aspect-ratio limit.
+            # a translated support at the preferred aspect ratio.
             resolution = max(np.abs(np.spacing(stations[i:j+1])).max(), abs(np.spacing(lower)), abs(np.spacing(upper)))
-            minimum = pitch / MAX_JOIN_ASPECT + 4*resolution
+            minimum = pitch / PREFERRED_JOIN_ASPECT + 4*resolution
             displacement[slot] = np.sqrt(max(0., (minimum-interior)*(minimum+interior)))
         elif i != j:
             return

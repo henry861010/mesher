@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 
 from ._full_geometry import retryable_corner_front_error
-from ._quality import exceeds_join_aspect, quad_shape, quality_summary
+from ._quality import quad_shape, quality_summary
 from .layer._types import QuadLayerError
 
 
@@ -40,8 +40,8 @@ def check_continuations(local):
         aspect, jac, shortest = quad_shape(mesh.nodes[mesh.elements[rows], :2],
                                            min_edge=local.policy.absolute, with_edge_length=True)
         quality = quality_summary(aspect, jac, shortest)
-        if np.any(exceeds_join_aspect(aspect) | ~(jac > 0)):
-            raise QuadLayerError("the adjacent contact band exceeds the Quad4 quality limit",
+        if np.any(~np.isfinite(aspect) | ~(jac > 0)):
+            raise QuadLayerError("the adjacent contact band contains an invalid Quad4",
                                  code="join_quality", stage="join_continuation",
                                  footprint=footprint, **quality)
         events[stop]["adjacent_band_quality"] = quality

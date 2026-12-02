@@ -209,6 +209,20 @@ class FullAdaptiveMeshTests(unittest.TestCase):
         np.testing.assert_array_equal(outer, outer_before)
         return result
 
+    def test_unrepresentable_pattern_beside_frozen_seed_edge_is_atomic(self):
+        mesh = _cell_mesh(_block())
+        source = self._snapshot(mesh)
+        # The seed already contains a row at y=1. Its fixed elements cannot
+        # represent this distinct finite line without changing connectivity.
+        pattern = np.array([[(.5, 1.0007), (1.5, 1.0007)]])
+        original = pattern.copy()
+        with self.assertRaisesRegex(QuadLayerError, "pattern") as caught:
+            generate_full_adaptive_mesh(mesh, [1.], outer_outline=_rectangle(-4, -4, 6, 6),
+                                        pattern_lines=pattern, tolerance=.001)
+        self.assertEqual(caught.exception.context['pattern_index'], 0)
+        self.assert_unchanged(mesh, source)
+        np.testing.assert_array_equal(pattern, original)
+
     def test_rectangle_one_layer(self):
         result = self.run_full(_cell_mesh(_block()), [0.5], _rectangle(-2, -2, 4, 4))
         self.assertEqual(len(result.diagnostics["global_regions"]), 1)

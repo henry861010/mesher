@@ -8,7 +8,7 @@ import numpy as np
 from ._contact import Side, _advance, _merge_sides, sweep_roundoff
 from ._full_geometry import complement_domains, full_expand_size
 from ._growth_space import GrowthSpace
-from ._quality import exceeds_join_aspect, quad_shape
+from ._quality import above_preferred_aspect, quad_shape
 from .layer._geometry import BoxIndex
 from .layer._types import QuadLayerError
 
@@ -217,7 +217,7 @@ def validate_reserved_samples(points, xy, quads, outline, policy):
     if stations:
         touched = quads[np.isin(quads, [i for _, i in stations]).any(axis=1)]
         aspect, jacobian = quad_shape(xy[touched], min_edge=policy.absolute)
-        bad = set(touched[exceeds_join_aspect(aspect) | (jacobian <= 0)].ravel())
+        bad = set(touched[above_preferred_aspect(aspect) | (jacobian <= 0)].ravel())
         offending.extend(p for p, i in stations if i in bad)
     if offending:
         raise QuadLayerError("the reserved join stations cannot be sampled within local quality limits",
